@@ -8,7 +8,8 @@ use crate::ui::components::ui::{
     render_input_box, render_multiline_input_box, render_selectable_pill,
 };
 use crate::ui::theme::{RADIUS_MD, Theme};
-use crate::ui::workspace::WorkspaceView;
+use crate::pdf::exporter;
+use crate::ui::workspace::{ExportFormat, WorkspaceView};
 
 use super::modal_frame;
 pub(super) fn render_new_master_modal(
@@ -780,10 +781,82 @@ pub(super) fn render_export_modal(
             render_empty_state(
                 IconName::File,
                 "No CV selected",
-                "Select a CV from CV library before exporting to PDF.",
+                "Select a CV from CV library before exporting.",
                 theme,
             ),
         );
+    };
+
+    let format = workspace.export_format;
+    let is_pdf = format == ExportFormat::Pdf;
+    let is_docx = format == ExportFormat::Docx;
+    let filename = if is_pdf {
+        exporter::export_filename(doc)
+    } else {
+        exporter::export_docx_filename(doc)
+    };
+
+    let render_format_option = |id: &'static str,
+                                title: &'static str,
+                                subtitle: &'static str,
+                                selected: bool,
+                                target: ExportFormat,
+                                cx: &mut Context<WorkspaceView>| {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .cursor_pointer()
+            .p(px(12.0))
+            .rounded(px(6.0))
+            .bg(if selected {
+                theme.accent_soft
+            } else {
+                theme.input
+            })
+            .border_1()
+            .border_color(if selected {
+                theme.accent
+            } else {
+                theme.border_control
+            })
+            .hover(|s| s.border_color(theme.accent))
+            .active(|s| s.opacity(0.9))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_export_format(target);
+                cx.notify();
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if selected {
+                                theme.accent_text
+                            } else {
+                                theme.text
+                            })
+                            .child(title),
+                    )
+                    .when(selected, |el| {
+                        el.child(render_icon(IconName::Check, 13.0, theme.accent))
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.secondary)
+                    .child(subtitle),
+            )
     };
 
     let body = div()
@@ -817,6 +890,7 @@ pub(super) fn render_export_modal(
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_size(px(14.0))
@@ -828,16 +902,55 @@ pub(super) fn render_export_modal(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(theme.secondary)
-                                .child("A4 Â· Classic academic serif Â· Typst engine"),
+                                .child(format!("A4 · Classic serif · {filename}")),
                         ),
                 ),
         )
         .child(
             div()
-                .text_size(px(13.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.secondary)
+                        .child("Export format"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(render_format_option(
+                            "export-format-pdf",
+                            "PDF (.pdf)",
+                            "Print-ready A4 layout via Typst",
+                            is_pdf,
+                            ExportFormat::Pdf,
+                            cx,
+                        ))
+                        .child(render_format_option(
+                            "export-format-docx",
+                            "Word (.docx)",
+                            "Editable document, same A4 layout",
+                            is_docx,
+                            ExportFormat::Docx,
+                            cx,
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
                 .line_height(px(18.0))
                 .text_color(theme.secondary)
-                .child("Compiles your CV using the embedded Typst compiler. Select where to save your high-resolution PDF document."),
+                .child(if is_pdf {
+                    "Compiles your CV with the embedded Typst engine using the Classic Serif A4 layout."
+                } else {
+                    "Generates an editable Word (.docx) document formatted to match the Classic Serif A4 PDF layout."
+                }),
         )
         .child(
             div()
@@ -845,7 +958,7 @@ pub(super) fn render_export_modal(
                 .items_center()
                 .justify_end()
                 .gap(px(8.0))
-                .pt(px(10.0))
+                .pt(px(8.0))
                 .child(render_button(
                     "cancel-export-btn",
                     "Cancel",
@@ -860,17 +973,19 @@ pub(super) fn render_export_modal(
                 ))
                 .child(render_button(
                     "confirm-export-btn",
-                    if workspace.is_exporting_pdf {
-                        "Exportingâ€¦"
+                    if workspace.is_exporting {
+                        "Exporting…"
+                    } else if is_pdf {
+                        "Save PDF"
                     } else {
-                        "Choose destination & save PDF"
+                        "Save DOCX"
                     },
                     Some(IconName::Download),
                     ButtonVariant::Primary,
-                    workspace.is_exporting_pdf,
+                    workspace.is_exporting,
                     theme,
                     cx.listener(|this, _, window, cx| {
-                        this.execute_export_pdf(window, cx);
+                        this.execute_export(window, cx);
                         cx.notify();
                     }),
                 )),
@@ -879,14 +994,13 @@ pub(super) fn render_export_modal(
     modal_frame(
         workspace,
         "Export your CV",
-        Some("A clean, classic serif document compiled directly to PDF."),
+        Some("Save your CV as a print-ready PDF or an editable Word document."),
         false,
         theme,
         cx,
         body,
     )
 }
-
 
 pub(super) fn render_promote_modal(
     workspace: &WorkspaceView,
@@ -1085,187 +1199,6 @@ pub(super) fn render_rename_modal(
         );
 
     modal_frame(workspace, "Rename CV", None, false, theme, cx, body)
-}
-
-
-pub(super) fn render_document_menu_modal(
-    workspace: &WorkspaceView,
-    theme: &Theme,
-    cx: &mut Context<WorkspaceView>,
-) -> Div {
-    let masters: Vec<&CvDocument> = workspace
-        .documents
-        .iter()
-        .filter(|d| d.parent_id.is_none())
-        .collect();
-    let variations: Vec<&CvDocument> = workspace
-        .documents
-        .iter()
-        .filter(|d| d.parent_id.is_some())
-        .collect();
-
-    let mut list = div().flex().flex_col().gap(px(8.0));
-
-    if masters.is_empty() && variations.is_empty() {
-        list = list
-            .child(render_empty_state(
-                IconName::File,
-                "No CVs in your workspace yet",
-                "Create a master CV to get started.",
-                theme,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .child(render_button(
-                        "doc-menu-new-master-btn",
-                        "New master CV",
-                        Some(IconName::Plus),
-                        ButtonVariant::Primary,
-                        false,
-                        theme,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_new_master_dialog(cx);
-                            cx.notify();
-                        }),
-                    )),
-            );
-    }
-
-    for master in masters {
-        let master_id = master.id;
-        let is_current = Some(master.id) == workspace.active_doc_id;
-
-        list = list.child(
-            div()
-                .id(el_id(format!("select-master-{}", master.id)))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_between()
-                .p(px(10.0))
-                .rounded(px(6.0))
-                .bg(if is_current { theme.hover } else { theme.input })
-                .border_1()
-                .border_color(if is_current {
-                    theme.accent
-                } else {
-                    theme.border_soft
-                })
-                .hover(|s| s.bg(theme.hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_document(master_id, cx);
-                    this.close_dialog();
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .overflow_hidden()
-                        .child(div().flex_shrink_0().child(render_icon(IconName::Shield, 14.0, theme.accent)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .child(master.title.clone()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.accent)
-                        .child("MASTER"),
-                ),
-        );
-
-        let master_variations: Vec<&CvDocument> = variations
-            .iter()
-            .filter(|v| v.parent_id == Some(master.id))
-            .cloned()
-            .collect();
-        for var in master_variations {
-            let var_id = var.id;
-            let is_var_current = Some(var.id) == workspace.active_doc_id;
-
-            list = list.child(
-                div()
-                    .id(el_id(format!("select-var-{}", var.id)))
-                    .cursor_pointer()
-                    .ml(px(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(if is_var_current {
-                        theme.hover
-                    } else {
-                        theme.input
-                    })
-                    .border_1()
-                    .border_color(if is_var_current {
-                        theme.accent
-                    } else {
-                        theme.border_soft
-                    })
-                    .hover(|s| s.bg(theme.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_document(var_id, cx);
-                        this.close_dialog();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .overflow_hidden()
-                            .child(div().flex_shrink_0().child(render_icon(IconName::Branch, 12.0, theme.secondary)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(13.0))
-                                    .text_color(theme.text)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(var.title.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(theme.muted)
-                            .child("VARIATION"),
-                    ),
-            );
-        }
-    }
-
-    modal_frame(
-        workspace,
-        "Switch document",
-        Some("Choose a document to edit or preview."),
-        false,
-        theme,
-        cx,
-        list,
-    )
 }
 
 pub(super) fn render_confirm_delete_cv_modal(

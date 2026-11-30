@@ -1212,7 +1212,7 @@ fn build_board_queries(profiles: &[SearchProfile], manual_query: &str) -> (Strin
     let linkedin = match (title_group.is_empty(), skill_group.is_empty()) {
         (false, false) => format!("{title_group} AND {skill_group}"),
         (false, true) => title_group,
-        (true, false) => skill_group.clone(),
+        (true, false) => skill_group,
         (true, true) => String::new(),
     };
     let indeed = if !titles.is_empty() {

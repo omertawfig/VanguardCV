@@ -7929,7 +7929,7 @@ dependencies = [
 
 [[package]]
 name = "vanguard-cv"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -7958,7 +7958,6 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "tracing",

@@ -112,10 +112,10 @@ impl WorkspaceView {
         );
 
         let skills = self.services.skills.clone();
-        let skills_dir = skills.skills_dir().to_path_buf();
+        let skills_dir = skills.skills_dir();
         let dir = skills_dir.join(&slug);
-        let slug_clone = slug.clone();
-        let name_clone = name.clone();
+        let slug_clone = slug;
+        let name_clone = name;
 
         cx.spawn(async move |this, cx| {
             let write_result = cx

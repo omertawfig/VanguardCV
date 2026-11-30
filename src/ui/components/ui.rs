@@ -43,11 +43,13 @@ pub enum IconName {
     Settings,
     Chevron,
     Arrow,
+    ArrowLeft,
     Branch,
     Plus,
     Search,
     Lock,
     Check,
+    CheckboxCheck,
     Close,
     Download,
     Sun,
@@ -62,6 +64,8 @@ pub enum IconName {
     Briefcase,
     Graduation,
     List,
+    PanelLeftClose,
+    PanelLeftOpen,
 }
 
 impl IconName {
@@ -75,11 +79,13 @@ impl IconName {
             IconName::Settings => "icons/settings.svg",
             IconName::Chevron => "icons/chevron.svg",
             IconName::Arrow => "icons/arrow.svg",
+            IconName::ArrowLeft => "icons/arrow_left.svg",
             IconName::Branch => "icons/branch.svg",
             IconName::Plus => "icons/plus.svg",
             IconName::Search => "icons/search.svg",
             IconName::Lock => "icons/lock.svg",
             IconName::Check => "icons/check.svg",
+            IconName::CheckboxCheck => "icons/checkbox_check.svg",
             IconName::Close => "icons/close.svg",
             IconName::Download => "icons/download.svg",
             IconName::Sun => "icons/sun.svg",
@@ -94,6 +100,8 @@ impl IconName {
             IconName::Briefcase => "icons/briefcase.svg",
             IconName::Graduation => "icons/graduation.svg",
             IconName::List => "icons/list.svg",
+            IconName::PanelLeftClose => "icons/panel_left_close.svg",
+            IconName::PanelLeftOpen => "icons/panel_left_open.svg",
         }
     }
 }
@@ -230,6 +238,49 @@ pub fn render_icon_button(
     }
 }
 
+/// Renders a destructive icon-only button (`30x30px`) that surfaces a clear
+/// semantic danger tint (`del_bg` + `del_text`) on hover so users distinguish it
+/// from neighboring safe actions like Rename or Edit.
+pub fn render_danger_icon_button(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    tooltip: impl Into<SharedString>,
+    disabled: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let element_id = ElementId::Name(id.into());
+    let tooltip_text: SharedString = tooltip.into();
+    let del_bg = theme.del_bg;
+    let del_text = theme.del_text;
+    let el = div()
+        .id(element_id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(30.0))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .when(!tooltip_text.is_empty(), move |btn| {
+            btn.tooltip(move |_window, cx| tooltip_view(tooltip_text.clone(), cx))
+        });
+
+    if disabled {
+        el.cursor_not_allowed()
+            .opacity(0.35)
+            .border_color(theme.transparent)
+            .child(render_icon(icon, 15.0, theme.muted))
+    } else {
+        el.cursor_pointer()
+            .border_color(theme.transparent)
+            .hover(move |s| s.bg(del_bg).border_color(del_text))
+            .active(|s| s.opacity(0.85))
+            .on_click(on_click)
+            .child(render_icon(icon, 15.0, theme.muted))
+    }
+}
+
 /// Renders a toggle switch with a >= 24px vertical click target and hover/press cues.
 pub fn render_toggle(
     id: impl Into<SharedString>,
@@ -237,7 +288,19 @@ pub fn render_toggle(
     theme: &Theme,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    render_toggle_with_tooltip(id, checked, "", theme, on_toggle)
+}
+
+/// Renders a toggle switch with an optional hover tooltip explaining state impact.
+pub fn render_toggle_with_tooltip(
+    id: impl Into<SharedString>,
+    checked: bool,
+    tooltip: impl Into<SharedString>,
+    theme: &Theme,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let element_id = ElementId::Name(id.into());
+    let tooltip_text: SharedString = tooltip.into();
     let bg_color = if checked { theme.accent } else { theme.input };
     let border_color = if checked {
         theme.accent_hover
@@ -259,6 +322,9 @@ pub fn render_toggle(
         .rounded(px(RADIUS_MD))
         .hover(move |s| s.bg(hover_bg))
         .active(|s| s.opacity(0.86))
+        .when(!tooltip_text.is_empty(), move |btn| {
+            btn.tooltip(move |_window, cx| tooltip_view(tooltip_text.clone(), cx))
+        })
         .on_click(on_toggle)
         .child(
             div()
@@ -286,51 +352,96 @@ pub fn render_toggle(
         )
 }
 
-/// Renders a compact visual checkbox wrapped in a 24x24px clickable hit area
-/// with WCAG-compliant control border contrast, crisp edge definition, and
-/// tactile hover/press feedback.
-pub fn render_checkbox(
+/// Visual prominence tier for hierarchical checkboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckboxTone {
+    /// Solid crimson fill when checked — used for Level 2 milestone/entry headers.
+    Accent,
+    /// Tailored neutral surface + crisp checkmark when checked — used for Level 3
+    /// leaf achievements so rows don't compete with parent role headers.
+    Quiet,
+}
+
+/// Renders a hierarchical checkbox with a selectable [`CheckboxTone`] and optional tooltip.
+///
+/// Uses integer-snapped outer/inner dimensions (`20x20px` hit wrapper around a `16x16px`
+/// square with `2px` padding and an `11px` 45-degree [`IconName::CheckboxCheck`] glyph)
+/// so borders, fills, and strokes land cleanly on the pixel grid without two-tone border
+/// halos or subpixel antialiasing blur.
+pub fn render_checkbox_toned(
     id: impl Into<SharedString>,
     checked: bool,
     box_size: f32,
+    tone: CheckboxTone,
+    tooltip: impl Into<SharedString>,
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let element_id = ElementId::Name(id.into());
+    let tooltip_text: SharedString = tooltip.into();
+    let even_box = ((box_size / 2.0).round() * 2.0).clamp(14.0, 18.0);
+    let hit_size = (even_box + 4.0).max(20.0);
+    let check_icon_size = if even_box >= 16.0 { 11.0 } else { 10.0 };
     let hover_bg = theme.hover;
-    let check_icon_size = (box_size * 0.68).round().clamp(10.0, 12.0);
+
+    let (fill_color, border_color, hover_border, check_color) = match (tone, checked) {
+        (CheckboxTone::Accent, true) => (
+            theme.accent_hover,
+            theme.accent_hover,
+            theme.accent_border,
+            theme.on_accent,
+        ),
+        (CheckboxTone::Accent, false) => (
+            theme.input,
+            theme.border_control,
+            theme.secondary,
+            theme.on_accent,
+        ),
+        (CheckboxTone::Quiet, true) => (
+            theme.checkbox_quiet_bg,
+            theme.checkbox_quiet_border,
+            theme.secondary,
+            theme.body_text,
+        ),
+        (CheckboxTone::Quiet, false) => (
+            theme.transparent,
+            theme.border_control,
+            theme.secondary,
+            theme.secondary,
+        ),
+    };
 
     div()
         .id(element_id)
         .flex_shrink_0()
         .cursor_pointer()
-        .size(px(24.0))
-        .rounded(px(RADIUS_MD))
+        .size(px(hit_size))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
         .hover(move |s| s.bg(hover_bg))
-        .active(|s| s.opacity(0.82))
+        .active(|s| s.opacity(0.84))
+        .when(!tooltip_text.is_empty(), move |btn| {
+            btn.tooltip(move |_window, cx| tooltip_view(tooltip_text.clone(), cx))
+        })
         .on_click(on_click)
         .child(
             div()
-                .size(px(box_size))
+                .size(px(even_box))
                 .rounded(px(RADIUS_SM))
                 .border_1()
-                .border_color(if checked {
-                    theme.accent_hover
-                } else {
-                    theme.border_control
-                })
-                .bg(if checked { theme.accent } else { theme.input })
+                .border_color(border_color)
+                .bg(fill_color)
+                .hover(move |s| s.border_color(hover_border))
                 .flex()
                 .items_center()
                 .justify_center()
                 .when(checked, |el| {
                     el.child(render_icon(
-                        IconName::Check,
+                        IconName::CheckboxCheck,
                         check_icon_size,
-                        theme.on_accent,
+                        check_color,
                     ))
                 }),
         )

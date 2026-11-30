@@ -2,13 +2,12 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, el_id, render_button, render_icon, render_icon_button, render_toggle,
+    ButtonVariant, IconName, el_id, render_button, render_danger_icon_button, render_icon,
+    render_icon_button, render_toggle,
 };
 use crate::ui::theme::Theme;
-use crate::ui::views::editor::render_drag_handle;
-use crate::ui::workspace::{
-    EditorDragKind, EditorDragPayload, WorkspaceView, WorkspaceViewPage,
-};
+use crate::ui::views::editor::{render_drag_handle, wrap_drag_slot};
+use crate::ui::workspace::{EditorDragKind, EditorDragPayload, WorkspaceView, WorkspaceViewPage};
 
 pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = &workspace.theme;
@@ -38,7 +37,9 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 .w_full()
                 .min_w_0()
                 .when(workspace.content_width() < 560.0, |el| el.flex_col())
-                .when(workspace.content_width() >= 560.0, |el| el.flex_row().items_start().justify_between())
+                .when(workspace.content_width() >= 560.0, |el| {
+                    el.flex_row().items_start().justify_between()
+                })
                 .gap(px(12.0))
                 .child(
                     div()
@@ -49,10 +50,32 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(24.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.text)
-                                .child("Personal information"),
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text)
+                                        .child("Personal information"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.accent_soft)
+                                        .text_color(theme.accent_text)
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(render_icon(IconName::Lock, 12.0, theme.accent_text))
+                                        .child("Local only"),
+                                ),
                         )
                         .child(
                             div()
@@ -65,18 +88,22 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .bg(theme.accent_soft)
-                        .text_color(theme.accent_text)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(render_icon(IconName::Lock, 12.0, theme.accent_text))
-                        .child("Local only"),
+                        .gap(px(8.0))
+                        .child(render_button(
+                            "privacy-back-to-editor-btn",
+                            "Back to editor",
+                            Some(IconName::ArrowLeft),
+                            ButtonVariant::Secondary,
+                            false,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                cx.notify();
+                            }),
+                        )),
                 ),
         )
         // Two-column layout (stacks vertically on compact/narrow windows)
@@ -256,7 +283,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                             let link_is_dragging = workspace.active_drag_item.as_ref()
                                                 == Some(&link_drag_kind);
                                             let link_target_move = link_drag_kind.clone();
-                                            div()
+                                            let row = div()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
@@ -267,7 +294,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                 .rounded(px(6.0))
                                                 .border_1()
                                                 .border_color(if link_is_dragging {
-                                                    theme.accent
+                                                    theme.accent_border
                                                 } else {
                                                     theme.border_soft
                                                 })
@@ -276,32 +303,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                 } else {
                                                     theme.input
                                                 })
-                                                .when(link_is_dragging, |s| {
-                                                    s.opacity(0.72).shadow_md()
-                                                })
-                                                .when(!link.enabled && !link_is_dragging, |s| {
-                                                    s.opacity(0.6)
-                                                })
-                                                .on_drag_move::<EditorDragPayload>(cx.listener(
-                                                    move |this,
-                                                          event: &DragMoveEvent<EditorDragPayload>,
-                                                          _window,
-                                                          cx| {
-                                                        let dragged = event.drag(cx).kind.clone();
-                                                        this.handle_editor_drag_move(
-                                                            &dragged,
-                                                            &link_target_move,
-                                                            event.event.position,
-                                                            event.bounds,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .on_drop::<EditorDragPayload>(cx.listener(
-                                                    |this, _, _window, cx| {
-                                                        this.finish_editor_drag(cx);
-                                                    },
-                                                ))
+                                                .when(link_is_dragging, |s| s.opacity(0.58))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -333,7 +335,11 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
-                                                                        .text_color(theme.text)
+                                                                        .text_color(if link.enabled {
+                                                                            theme.text
+                                                                        } else {
+                                                                            theme.muted
+                                                                        })
                                                                         .child(
                                                                             link.platform.clone(),
                                                                         ),
@@ -341,7 +347,11 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 .child(
                                                                     div()
                                                                         .text_size(px(12.0))
-                                                                        .text_color(theme.secondary)
+                                                                        .text_color(if link.enabled {
+                                                                            theme.secondary
+                                                                        } else {
+                                                                            theme.muted
+                                                                        })
                                                                         .child(link_display),
                                                                 ),
                                                         ),
@@ -377,7 +387,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 cx.notify();
                                                             }),
                                                         ))
-                                                        .child(render_icon_button(
+                                                        .child(render_danger_icon_button(
                                                             format!("del-link-{}", link.id),
                                                             IconName::Trash,
                                                             "Delete link",
@@ -391,7 +401,14 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 cx.notify();
                                                             }),
                                                         )),
-                                                )
+                                                );
+                                            wrap_drag_slot(
+                                                workspace,
+                                                link.id,
+                                                link_target_move,
+                                                row,
+                                                cx,
+                                            )
                                         }))
                                         .when(header.social_links.is_empty(), |el| {
                                             el.child(
@@ -471,7 +488,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                 workspace.active_drag_item.as_ref()
                                                     == Some(&field_drag_kind);
                                             let field_target_move = field_drag_kind.clone();
-                                            div()
+                                            let row = div()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
@@ -482,7 +499,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                 .rounded(px(6.0))
                                                 .border_1()
                                                 .border_color(if field_is_dragging {
-                                                    theme.accent
+                                                    theme.accent_border
                                                 } else {
                                                     theme.border_soft
                                                 })
@@ -491,32 +508,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                 } else {
                                                     theme.input
                                                 })
-                                                .when(field_is_dragging, |s| {
-                                                    s.opacity(0.72).shadow_md()
-                                                })
-                                                .when(!field.enabled && !field_is_dragging, |s| {
-                                                    s.opacity(0.6)
-                                                })
-                                                .on_drag_move::<EditorDragPayload>(cx.listener(
-                                                    move |this,
-                                                          event: &DragMoveEvent<EditorDragPayload>,
-                                                          _window,
-                                                          cx| {
-                                                        let dragged = event.drag(cx).kind.clone();
-                                                        this.handle_editor_drag_move(
-                                                            &dragged,
-                                                            &field_target_move,
-                                                            event.event.position,
-                                                            event.bounds,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                                .on_drop::<EditorDragPayload>(cx.listener(
-                                                    |this, _, _window, cx| {
-                                                        this.finish_editor_drag(cx);
-                                                    },
-                                                ))
+                                                .when(field_is_dragging, |s| s.opacity(0.58))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -548,7 +540,11 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                         .font_weight(
                                                                             FontWeight::SEMIBOLD,
                                                                         )
-                                                                        .text_color(theme.text)
+                                                                        .text_color(if field.enabled {
+                                                                            theme.text
+                                                                        } else {
+                                                                            theme.muted
+                                                                        })
                                                                         .child(format!(
                                                                             "{}:",
                                                                             field.label
@@ -557,7 +553,11 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 .child(
                                                                     div()
                                                                         .text_size(px(12.0))
-                                                                        .text_color(theme.secondary)
+                                                                        .text_color(if field.enabled {
+                                                                            theme.secondary
+                                                                        } else {
+                                                                            theme.muted
+                                                                        })
                                                                         .child(field.value.clone()),
                                                                 ),
                                                         ),
@@ -593,7 +593,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 cx.notify();
                                                             }),
                                                         ))
-                                                        .child(render_icon_button(
+                                                        .child(render_danger_icon_button(
                                                             format!("del-field-{}", field.id),
                                                             IconName::Trash,
                                                             "Delete custom field",
@@ -607,7 +607,14 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                                 cx.notify();
                                                             }),
                                                         )),
-                                                )
+                                                );
+                                            wrap_drag_slot(
+                                                workspace,
+                                                field.id,
+                                                field_target_move,
+                                                row,
+                                                cx,
+                                            )
                                         }))
                                         .when(header.custom_fields.is_empty(), |el| {
                                             el.child(

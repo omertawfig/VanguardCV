@@ -10,7 +10,9 @@ use vanguard_cv::db::lineage_diff::{ChangeKind, DiffSpanKind, compute_diff};
 use vanguard_cv::db::repository::SqliteRepository;
 use vanguard_cv::db::snapshots::snapshot_before_ai;
 use vanguard_cv::mocks::sample_root_document;
-use vanguard_cv::pdf::exporter::{export_filename, write_pdf};
+use vanguard_cv::importer::ImportDraft;
+use vanguard_cv::pdf::docx_exporter::compile_to_docx;
+use vanguard_cv::pdf::exporter::{export_docx_filename, export_filename, write_docx, write_pdf};
 use vanguard_cv::pdf::typst_compiler::TypstCompiler;
 use vanguard_cv::privacy::scrubber::PiiScrubber;
 
@@ -64,7 +66,7 @@ fn sqlite_seed_branch_and_lineage_round_trip() -> anyhow::Result<()> {
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].id, child.id);
 
-    let mut edited = child.clone();
+    let mut edited = child;
     let version_before = edited.version;
     edited.title = "CrowdStrike — Red Team (edited)".to_string();
     repo.save(&edited)?;
@@ -80,7 +82,7 @@ fn sqlite_seed_branch_and_lineage_round_trip() -> anyhow::Result<()> {
 
     // Snapshots restore content and bump the version.
     let snapshot = repo.create_snapshot(edited.id, "before experiment")?;
-    let mut changed = edited.clone();
+    let mut changed = edited;
     changed.body.sections.clear();
     repo.save(&changed)?;
     let restored = repo.restore_snapshot(snapshot.id)?;
@@ -96,7 +98,7 @@ fn real_scrubber_enforces_the_pii_air_gap() -> anyhow::Result<()> {
     let pii = doc.pii_header.clone();
     let name = pii.full_name.clone();
     let email = pii.email.clone().expect("sample email");
-    let phone = pii.phone.clone().expect("sample phone");
+    let phone = pii.phone.expect("sample phone");
 
     doc.body.sections.push(CvSection {
         id: uuid::Uuid::new_v4(),
@@ -265,6 +267,31 @@ fn lineage_diff_detects_child_edits_against_the_real_database() -> anyhow::Resul
     // Pre-AI snapshot helper works against the real repo.
     let snapshot = snapshot_before_ai(&repo, reloaded_child.id, "before AI pass")?;
     assert_eq!(snapshot.cv_id, reloaded_child.id);
+
+    Ok(())
+}
+
+#[test]
+fn real_docx_exporter_writes_and_roundtrips() -> anyhow::Result<()> {
+    let doc = sample_root_document();
+    let docx = compile_to_docx(&doc.pii_header, &doc.body)?;
+    assert!(docx.starts_with(b"PK\x03\x04"));
+    assert!(docx.len() > 1_000);
+
+    let export_dir = tempfile::tempdir()?;
+    let path = write_docx(&doc, &docx, export_dir.path())?;
+    assert!(path.exists());
+    assert_eq!(
+        path.file_name().unwrap().to_string_lossy(),
+        export_docx_filename(&doc)
+    );
+    assert_eq!(std::fs::read(&path)?, docx);
+
+    // Roundtrip the exported .docx back through the real DOCX importer.
+    let draft = ImportDraft::from_docx_bytes(&export_docx_filename(&doc), &docx)?;
+    let imported = draft.build_master_document("Reimported");
+    assert!(imported.pii_header.is_empty());
+    assert_eq!(imported.body.sections.len(), doc.body.sections.len());
 
     Ok(())
 }

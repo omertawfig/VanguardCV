@@ -261,7 +261,7 @@ pub fn render_import_cv_modal(
                                 .line_height(px(16.0))
                                 .text_color(theme.secondary)
                                 .child(
-                                    "Personal information header is intentionally excluded from import (not parsed). Enter your name, email, phone, and links manually in Personal info after importing.",
+                                    "Personal information header is intentionally excluded from import (not parsed). Enter your name, email, phone, and links in Contact header inside the CV editor after importing.",
                                 ),
                         ),
                 )

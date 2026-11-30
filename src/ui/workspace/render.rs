@@ -35,9 +35,17 @@ impl Render for WorkspaceView {
 
         let theme = self.theme.clone();
         let view = self.current_view;
-        let active_title = self.active_document().map(|d| d.title.clone());
+        let active_doc_info = self
+            .active_document()
+            .map(|d| (d.title.clone(), d.parent_id));
+        let parent_master_info = active_doc_info
+            .as_ref()
+            .and_then(|(_, parent_id)| *parent_id)
+            .and_then(|parent_id| {
+                self.find_document(parent_id)
+                    .map(|parent| (parent.id, parent.title.clone()))
+            });
         let is_dirty = self.debounced_saver.is_dirty();
-        let show_sidebar = self.is_sidebar_visible();
         let is_compact = self.is_compact();
         let is_narrow = self.is_narrow();
         let toast_max_w = (self.viewport_width - 32.0).clamp(240.0, 440.0);
@@ -120,8 +128,8 @@ impl Render for WorkspaceView {
                     cx.notify();
                 }
             }))
-            // Sidebar (responsive: auto-hides below 860px, toggleable anytime)
-            .when(show_sidebar, |el| el.child(render_sidebar(self, cx)))
+            // Collapsible sidebar (expands to 228px / 204px, retracts smoothly to a 56px icon rail)
+            .child(render_sidebar(self, cx))
             // Main shell
             .child(
                 div()
@@ -143,7 +151,7 @@ impl Render for WorkspaceView {
                             .border_b_1()
                             .border_color(theme.border)
                             .bg(theme.surface_soft)
-                            // Sidebar toggle + Breadcrumbs
+                            // Contextual Back button + Breadcrumb trail
                             .child(
                                 div()
                                     .flex_1()
@@ -153,111 +161,75 @@ impl Render for WorkspaceView {
                                     .gap(px(8.0))
                                     .text_size(px(13.0))
                                     .overflow_hidden()
-                                    .child(render_icon_button(
-                                        "toggle-sidebar-btn",
-                                        IconName::List,
-                                        if show_sidebar {
-                                            "Hide sidebar"
-                                        } else {
-                                            "Show sidebar"
-                                        },
-                                        false,
-                                        &theme,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.toggle_sidebar();
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .when(!show_sidebar, |el| {
-                                        el.child(
-                                            div()
-                                                .id("topbar-brand-btn")
-                                                .cursor_pointer()
-                                                .flex_shrink_0()
-                                                .rounded(px(8.0))
-                                                .hover(|s| s.opacity(0.88))
-                                                .tooltip(|_window, cx| {
-                                                    tooltip_view("Go to CV library", cx)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.navigate_to(
-                                                        WorkspaceViewPage::Library,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                }))
-                                                .child(render_brand_logo_badge(
-                                                    32.0,
-                                                    27.0,
-                                                    8.0,
-                                                    &theme,
-                                                )),
-                                        )
-                                    })
-                                    .when(!is_narrow, |el| {
-                                        el.child(
-                                            div()
-                                                .id("breadcrumb-workspace")
-                                                .cursor_pointer()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .text_color(theme.secondary)
-                                                .hover(|s| s.text_color(theme.text))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.navigate_to(
-                                                        WorkspaceViewPage::Library,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                }))
-                                                .child(render_icon(
-                                                    IconName::Folder,
-                                                    14.0,
-                                                    theme.secondary,
-                                                ))
-                                                .child("Workspace"),
-                                        )
-                                        .child(render_icon(IconName::Chevron, 11.0, theme.muted))
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.text)
-                                            .child(view.display_name()),
-                                    )
-                                    .when_some(
-                                        if !is_narrow
-                                            && matches!(
-                                                view,
-                                                WorkspaceViewPage::Editor
-                                                    | WorkspaceViewPage::Preview
-                                                    | WorkspaceViewPage::Privacy
+                                    .when(
+                                        matches!(
+                                            view,
+                                            WorkspaceViewPage::Editor
+                                                | WorkspaceViewPage::Preview
+                                                | WorkspaceViewPage::Privacy
+                                        ),
+                                        |el| {
+                                            let (back_target, back_tip) = match view {
+                                                WorkspaceViewPage::Editor => (
+                                                    WorkspaceViewPage::Library,
+                                                    "Back to CV library",
+                                                ),
+                                                _ => (
+                                                    WorkspaceViewPage::Editor,
+                                                    "Back to CV editor",
+                                                ),
+                                            };
+                                            el.child(
+                                                div()
+                                                    .id("topbar-back-btn")
+                                                    .cursor_pointer()
+                                                    .flex_shrink_0()
+                                                    .w(px(28.0))
+                                                    .h(px(28.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(theme.surface)
+                                                    .border_1()
+                                                    .border_color(theme.border_soft)
+                                                    .hover(|s| {
+                                                        s.bg(theme.hover)
+                                                            .border_color(theme.border)
+                                                    })
+                                                    .active(|s| s.bg(theme.surface_elevated))
+                                                    .tooltip(move |_window, cx| {
+                                                        tooltip_view(back_tip, cx)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.navigate_to(back_target, cx);
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(render_icon(
+                                                        IconName::ArrowLeft,
+                                                        14.0,
+                                                        theme.text,
+                                                    )),
                                             )
-                                        {
-                                            active_title
-                                        } else {
-                                            None
-                                        },
-                                        |el, title| {
-                                            el.child(render_icon(
-                                                IconName::Chevron,
-                                                11.0,
-                                                theme.muted,
-                                            ))
                                             .child(
                                                 div()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .text_color(theme.secondary)
-                                                    .child(title),
+                                                    .flex_shrink_0()
+                                                    .w(px(1.0))
+                                                    .h(px(16.0))
+                                                    .bg(theme.border_soft),
                                             )
                                         },
-                                    ),
+                                    )
+                                    .child(render_topbar_breadcrumbs(
+                                        view,
+                                        active_doc_info,
+                                        parent_master_info,
+                                        is_narrow,
+                                        &theme,
+                                        cx,
+                                    )),
                             )
                             // Topbar right
                             .child(
@@ -295,16 +267,14 @@ impl Render for WorkspaceView {
                                         |el| {
                                             el.child(render_button(
                                                 "topbar-export-btn",
-                                                if self.is_exporting_pdf {
+                                                if self.is_exporting {
                                                     "Exporting…"
-                                                } else if is_narrow {
-                                                    "Export"
                                                 } else {
-                                                    "Export PDF"
+                                                    "Export"
                                                 },
                                                 Some(IconName::Download),
                                                 ButtonVariant::Secondary,
-                                                self.is_exporting_pdf,
+                                                self.is_exporting,
                                                 &theme,
                                                 cx.listener(|this, _, _, cx| {
                                                     this.open_export_dialog();
@@ -713,4 +683,335 @@ pub fn reorder_item_in_doc(
         ),
         _ => reorder_item_in_body(&mut doc.body, dragged, target),
     }
+}
+
+fn displaced_ids_by_id<T>(
+    list: &[T],
+    from_id: ItemId,
+    to_id: ItemId,
+    id_of: impl Fn(&T) -> ItemId,
+) -> Option<(ItemId, Vec<ItemId>, bool)> {
+    let from_idx = list.iter().position(|x| id_of(x) == from_id)?;
+    let to_idx = list.iter().position(|x| id_of(x) == to_id)?;
+    if from_idx == to_idx {
+        return None;
+    }
+    if from_idx < to_idx {
+        let displaced = list[(from_idx + 1)..=to_idx].iter().map(&id_of).collect();
+        Some((from_id, displaced, true))
+    } else {
+        let displaced = list[to_idx..from_idx].iter().map(&id_of).collect();
+        Some((from_id, displaced, false))
+    }
+}
+
+pub fn drag_kind_gap_px(kind: &EditorDragKind) -> f32 {
+    match kind {
+        EditorDragKind::Section { .. } => 14.0,
+        EditorDragKind::TimelineEntry { .. } => 12.0,
+        EditorDragKind::SkillCategory { .. } => 10.0,
+        EditorDragKind::Bullet { .. } => 3.0,
+        EditorDragKind::SocialLink { .. } | EditorDragKind::CustomHeaderField { .. } => 8.0,
+    }
+}
+
+pub fn displaced_item_ids_in_doc(
+    doc: &CvDocument,
+    dragged: &EditorDragKind,
+    target: &EditorDragKind,
+) -> Option<(ItemId, Vec<ItemId>, bool)> {
+    match (dragged, target) {
+        (
+            EditorDragKind::Section { section_id: from_id },
+            EditorDragKind::Section { section_id: to_id },
+        ) => displaced_ids_by_id(&doc.body.sections, *from_id, *to_id, |s| s.id),
+        (
+            EditorDragKind::TimelineEntry {
+                section_id: fs,
+                entry_id: from_id,
+            },
+            EditorDragKind::TimelineEntry {
+                section_id: ts,
+                entry_id: to_id,
+            },
+        ) if fs == ts => {
+            let sec = doc.body.sections.iter().find(|s| s.id == *fs)?;
+            let SectionKind::TimelineEntries { entries } = &sec.kind else {
+                return None;
+            };
+            displaced_ids_by_id(entries, *from_id, *to_id, |e| e.id)
+        }
+        (
+            EditorDragKind::Bullet {
+                section_id: fs,
+                entry_id: fe,
+                bullet_id: from_id,
+            },
+            EditorDragKind::Bullet {
+                section_id: ts,
+                entry_id: te,
+                bullet_id: to_id,
+            },
+        ) if fs == ts && fe == te => {
+            let sec = doc.body.sections.iter().find(|s| s.id == *fs)?;
+            match (&sec.kind, fe) {
+                (SectionKind::TimelineEntries { entries }, Some(eid)) => {
+                    let entry = entries.iter().find(|e| e.id == *eid)?;
+                    displaced_ids_by_id(&entry.bullets, *from_id, *to_id, |b| b.id)
+                }
+                (SectionKind::SimpleBulletList { items }, None) => {
+                    displaced_ids_by_id(items, *from_id, *to_id, |b| b.id)
+                }
+                _ => None,
+            }
+        }
+        (
+            EditorDragKind::SkillCategory {
+                section_id: fs,
+                category_id: from_id,
+            },
+            EditorDragKind::SkillCategory {
+                section_id: ts,
+                category_id: to_id,
+            },
+        ) if fs == ts => {
+            let sec = doc.body.sections.iter().find(|s| s.id == *fs)?;
+            let SectionKind::CategorizedInlineList { categories } = &sec.kind else {
+                return None;
+            };
+            displaced_ids_by_id(categories, *from_id, *to_id, |c| c.id)
+        }
+        (
+            EditorDragKind::SocialLink { link_id: from_id },
+            EditorDragKind::SocialLink { link_id: to_id },
+        ) => displaced_ids_by_id(&doc.pii_header.social_links, *from_id, *to_id, |l| l.id),
+        (
+            EditorDragKind::CustomHeaderField { field_id: from_id },
+            EditorDragKind::CustomHeaderField { field_id: to_id },
+        ) => displaced_ids_by_id(&doc.pii_header.custom_fields, *from_id, *to_id, |f| f.id),
+        _ => None,
+    }
+}
+
+fn render_crumb_sep(theme: &Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .px(px(1.0))
+        .child(render_icon(IconName::Chevron, 11.0, theme.muted))
+}
+
+fn render_crumb_link(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    tooltip_text: &'static str,
+    max_width: Option<f32>,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let mut label_el = div()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label.into());
+    if let Some(mw) = max_width {
+        label_el = label_el.max_w(px(mw));
+    }
+
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(28.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.secondary)
+        .hover(|s| s.bg(theme.hover).text_color(theme.text))
+        .active(|s| s.bg(theme.surface_elevated))
+        .tooltip(move |_window, cx| tooltip_view(tooltip_text, cx))
+        .on_click(on_click)
+        .child(div().flex_shrink_0().child(render_icon(icon, 13.0, theme.secondary)))
+        .child(label_el)
+}
+
+fn render_crumb_current(
+    icon: IconName,
+    label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(28.0))
+        .px(px(4.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.text)
+        .overflow_hidden()
+        .child(div().flex_shrink_0().child(render_icon(icon, 13.5, theme.secondary)))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(label.into()),
+        )
+}
+
+fn render_topbar_breadcrumbs(
+    view: WorkspaceViewPage,
+    active_doc: Option<(String, Option<DocumentId>)>,
+    parent_master: Option<(DocumentId, String)>,
+    is_narrow: bool,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let mut trail = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .overflow_hidden();
+
+    match view {
+        WorkspaceViewPage::Library => {
+            trail = trail.child(render_crumb_current(
+                IconName::Folder,
+                view.display_name(),
+                theme,
+            ));
+        }
+        WorkspaceViewPage::Jobs => {
+            trail = trail.child(render_crumb_current(
+                IconName::Briefcase,
+                view.display_name(),
+                theme,
+            ));
+        }
+        WorkspaceViewPage::Skills => {
+            trail = trail.child(render_crumb_current(
+                IconName::Sparkles,
+                view.display_name(),
+                theme,
+            ));
+        }
+        WorkspaceViewPage::Settings => {
+            trail = trail.child(render_crumb_current(
+                IconName::Settings,
+                view.display_name(),
+                theme,
+            ));
+        }
+        WorkspaceViewPage::Editor => {
+            if !is_narrow {
+                trail = trail
+                    .child(render_crumb_link(
+                        "crumb-library",
+                        IconName::Folder,
+                        "CV library",
+                        "Return to CV library",
+                        None,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to(WorkspaceViewPage::Library, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_crumb_sep(theme));
+
+                if let Some((parent_id, parent_title)) = parent_master {
+                    trail = trail
+                        .child(render_crumb_link(
+                            "crumb-parent-master",
+                            IconName::Shield,
+                            parent_title,
+                            "Open parent Master CV",
+                            Some(190.0),
+                            theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_document(parent_id, WorkspaceViewPage::Editor, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_crumb_sep(theme));
+                }
+            }
+
+            if let Some((title, parent_id)) = active_doc {
+                let doc_icon = if parent_id.is_some() {
+                    IconName::Branch
+                } else {
+                    IconName::Shield
+                };
+                trail = trail.child(render_crumb_current(doc_icon, title, theme));
+            } else {
+                trail = trail.child(render_crumb_current(
+                    IconName::File,
+                    view.display_name(),
+                    theme,
+                ));
+            }
+        }
+        WorkspaceViewPage::Preview | WorkspaceViewPage::Privacy => {
+            let (leaf_icon, leaf_label) = match view {
+                WorkspaceViewPage::Preview => (IconName::File, view.display_name()),
+                _ => (IconName::Lock, view.display_name()),
+            };
+
+            if !is_narrow {
+                trail = trail
+                    .child(render_crumb_link(
+                        "crumb-library",
+                        IconName::Folder,
+                        "CV library",
+                        "Return to CV library",
+                        None,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to(WorkspaceViewPage::Library, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_crumb_sep(theme));
+
+                if let Some((title, parent_id)) = active_doc {
+                    let doc_icon = if parent_id.is_some() {
+                        IconName::Branch
+                    } else {
+                        IconName::Shield
+                    };
+                    trail = trail
+                        .child(render_crumb_link(
+                            "crumb-active-doc",
+                            doc_icon,
+                            title,
+                            "Return to CV editor",
+                            Some(220.0),
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_crumb_sep(theme));
+                }
+            }
+
+            trail = trail.child(render_crumb_current(leaf_icon, leaf_label, theme));
+        }
+    }
+
+    trail
 }

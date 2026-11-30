@@ -555,7 +555,7 @@ impl WorkspaceView {
             return;
         }
         self.editing_proposal_id = Some(prop.id.clone());
-        let initial_text = prop.proposed.clone();
+        let initial_text = prop.proposed;
         self.proposal_edit_input.update(cx, |input, cx| {
             input.set_value(initial_text);
             cx.notify();
@@ -860,10 +860,21 @@ impl WorkspaceView {
 
     pub fn open_export_dialog(&mut self) {
         if self.active_document().is_none() {
-            self.notify("Select a CV from the library before exporting to PDF.");
+            self.notify("Select a CV from the library before exporting.");
             return;
         }
-        self.active_dialog = Some(Dialog::ExportPdf);
+        self.active_dialog = Some(Dialog::Export);
+    }
+
+    pub fn set_export_format(&mut self, format: ExportFormat) {
+        self.export_format = format;
+    }
+
+    pub fn execute_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.export_format {
+            ExportFormat::Pdf => self.execute_export_pdf(window, cx),
+            ExportFormat::Docx => self.execute_export_docx(window, cx),
+        }
     }
 
     pub(super) fn initial_save_dir() -> PathBuf {
@@ -880,7 +891,7 @@ impl WorkspaceView {
     }
 
     pub fn execute_export_pdf(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_exporting_pdf {
+        if self.is_exporting {
             return;
         }
         self.flush_pending_now();
@@ -894,7 +905,7 @@ impl WorkspaceView {
         let pdf_engine = self.services.pdf.clone();
 
         self.active_dialog = None;
-        self.is_exporting_pdf = true;
+        self.is_exporting = true;
         self.notify("Choose where to save your PDF…");
 
         let path_rx = Self::prompt_save_single_file(
@@ -916,7 +927,7 @@ impl WorkspaceView {
                 Ok(Ok(Some(path))) => path,
                 Ok(Ok(None)) | Err(_) => {
                     let _ = this.update(cx, |view, cx| {
-                        view.is_exporting_pdf = false;
+                        view.is_exporting = false;
                         view.clear_notice();
                         cx.notify();
                     });
@@ -924,7 +935,7 @@ impl WorkspaceView {
                 }
                 Ok(Err(err)) => {
                     let _ = this.update(cx, |view, cx| {
-                        view.is_exporting_pdf = false;
+                        view.is_exporting = false;
                         view.notify_error(format!("Could not open save dialog: {err}"));
                         cx.notify();
                     });
@@ -945,7 +956,7 @@ impl WorkspaceView {
                 .await;
 
             let _ = this.update(cx, |view, cx| {
-                view.is_exporting_pdf = false;
+                view.is_exporting = false;
                 match write_result {
                     Ok(path) => {
                         view.notify(format!("PDF exported to {}", path.display()));
@@ -960,4 +971,84 @@ impl WorkspaceView {
         .detach();
     }
 
+    pub fn execute_export_docx(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_exporting {
+            return;
+        }
+        self.flush_pending_now();
+        let Some(doc) = self.active_document().cloned() else {
+            self.active_dialog = None;
+            self.notify("Select a CV from the library before exporting to DOCX.");
+            return;
+        };
+        let default_name = exporter::export_docx_filename(&doc);
+        let initial_dir = Self::initial_save_dir();
+
+        self.active_dialog = None;
+        self.is_exporting = true;
+        self.notify("Choose where to save your Word document…");
+
+        let path_rx = Self::prompt_save_single_file(
+            SaveFileRequest {
+                title: "Export CV as Word (.docx)".to_string(),
+                initial_dir: Some(initial_dir),
+                default_name: Some(default_name),
+                default_extension: Some("docx".to_string()),
+                filters: vec![FileDialogFilter {
+                    label: "Word Documents (*.docx)",
+                    extensions: &["docx"],
+                }],
+            },
+            cx,
+        );
+
+        cx.spawn(async move |this, cx| {
+            let mut path = match path_rx.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.is_exporting = false;
+                        view.clear_notice();
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.is_exporting = false;
+                        view.notify_error(format!("Could not open save dialog: {err}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            if path.extension().is_none() {
+                path.set_extension("docx");
+            }
+
+            let write_result = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes =
+                        crate::pdf::docx_exporter::compile_to_docx(&doc.pii_header, &doc.body)?;
+                    std::fs::write(&path, bytes)?;
+                    Ok::<PathBuf, anyhow::Error>(path)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.is_exporting = false;
+                match write_result {
+                    Ok(path) => {
+                        view.notify(format!("DOCX exported to {}", path.display()));
+                    }
+                    Err(err) => {
+                        view.notify_error(format!("DOCX export failed: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }

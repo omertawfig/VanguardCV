@@ -304,7 +304,7 @@ fn scrub_body(body: &SanitizedCvBody, ac: Option<&AhoCorasick>) -> (SanitizedCvB
     let mut counter = 0usize;
     let mut scrubbed = body.clone();
 
-    for section in scrubbed.sections.iter_mut() {
+    for section in &mut scrubbed.sections {
         section.title = scrub_text(&section.title, ac, &mut counter);
 
         match &mut section.kind {
@@ -317,10 +317,10 @@ fn scrub_body(body: &SanitizedCvBody, ac: Option<&AhoCorasick>) -> (SanitizedCvB
                     if let Some(h) = &mut entry.secondary_heading {
                         *h = scrub_text(h, ac, &mut counter);
                     }
-                    for tag in entry.tags.iter_mut() {
+                    for tag in &mut entry.tags {
                         *tag = scrub_text(tag, ac, &mut counter);
                     }
-                    for bullet in entry.bullets.iter_mut() {
+                    for bullet in &mut entry.bullets {
                         bullet.text = scrub_text(&bullet.text, ac, &mut counter);
                     }
                 }
@@ -328,7 +328,7 @@ fn scrub_body(body: &SanitizedCvBody, ac: Option<&AhoCorasick>) -> (SanitizedCvB
             SectionKind::CategorizedInlineList { categories } => {
                 for cat in categories.iter_mut() {
                     cat.category_label = scrub_text(&cat.category_label, ac, &mut counter);
-                    for item in cat.items.iter_mut() {
+                    for item in &mut cat.items {
                         *item = scrub_text(item, ac, &mut counter);
                     }
                 }

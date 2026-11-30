@@ -118,6 +118,10 @@ impl WorkspaceView {
         self.active_dialog = None;
     }
 
+    pub fn open_confirm_delete_section_dialog(&mut self, section_id: ItemId) {
+        self.active_dialog = Some(Dialog::ConfirmDeleteSection { section_id });
+    }
+
     pub fn delete_section(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
         if let Some(doc) = self
             .documents
@@ -197,25 +201,45 @@ impl WorkspaceView {
     pub fn open_edit_entry_dialog(
         &mut self,
         section_id: ItemId,
-        entry: &TimelineEntry,
+        entry_id: ItemId,
         cx: &mut Context<Self>,
     ) {
-        self.editing_entry_id = Some(entry.id);
-        self.entry_is_current = entry.is_current;
+        let Some((org, role, start, end, is_current)) = self
+            .active_document()
+            .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
+            .and_then(|sec| match &sec.kind {
+                SectionKind::TimelineEntries { entries } => entries.iter().find(|e| e.id == entry_id),
+                _ => None,
+            })
+            .map(|entry| {
+                (
+                    entry.primary_heading.clone(),
+                    entry.secondary_heading.clone().unwrap_or_default(),
+                    entry.start_date.clone(),
+                    entry.end_date.clone().unwrap_or_default(),
+                    entry.is_current,
+                )
+            })
+        else {
+            return;
+        };
+
+        self.editing_entry_id = Some(entry_id);
+        self.entry_is_current = is_current;
         self.entry_org_input.update(cx, |i, cx| {
-            i.set_value(entry.primary_heading.clone());
+            i.set_value(org);
             cx.notify();
         });
         self.entry_role_input.update(cx, |i, cx| {
-            i.set_value(entry.secondary_heading.clone().unwrap_or_default());
+            i.set_value(role);
             cx.notify();
         });
         self.entry_start_input.update(cx, |i, cx| {
-            i.set_value(entry.start_date.clone());
+            i.set_value(start);
             cx.notify();
         });
         self.entry_end_input.update(cx, |i, cx| {
-            i.set_value(entry.end_date.clone().unwrap_or_default());
+            i.set_value(end);
             cx.notify();
         });
         self.active_dialog = Some(Dialog::EditEntry {
@@ -326,12 +350,30 @@ impl WorkspaceView {
         &mut self,
         section_id: ItemId,
         entry_id: Option<ItemId>,
-        item: &BulletItem,
+        bullet_id: ItemId,
         cx: &mut Context<Self>,
     ) {
-        self.editing_bullet_id = Some(item.id);
+        let Some(text) = self
+            .active_document()
+            .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
+            .and_then(|sec| match (&sec.kind, entry_id) {
+                (SectionKind::TimelineEntries { entries }, Some(eid)) => entries
+                    .iter()
+                    .find(|e| e.id == eid)
+                    .and_then(|e| e.bullets.iter().find(|b| b.id == bullet_id)),
+                (SectionKind::SimpleBulletList { items }, None) => {
+                    items.iter().find(|b| b.id == bullet_id)
+                }
+                _ => None,
+            })
+            .map(|b| b.text.clone())
+        else {
+            return;
+        };
+
+        self.editing_bullet_id = Some(bullet_id);
         self.bullet_text_input.update(cx, |i, cx| {
-            i.set_value(item.text.clone());
+            i.set_value(text);
             cx.notify();
         });
         self.active_dialog = Some(Dialog::EditBullet {
@@ -459,21 +501,38 @@ impl WorkspaceView {
     pub fn open_edit_category_dialog(
         &mut self,
         section_id: ItemId,
-        cat: &SkillCategoryItem,
+        category_id: ItemId,
         cx: &mut Context<Self>,
     ) {
-        self.editing_category_id = Some(cat.id);
-        self.cat_separator = if cat.separator.is_empty() {
-            ", ".to_string()
-        } else {
-            cat.separator.clone()
+        let Some((label, items_joined, separator)) = self
+            .active_document()
+            .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
+            .and_then(|sec| match &sec.kind {
+                SectionKind::CategorizedInlineList { categories } => {
+                    categories.iter().find(|c| c.id == category_id)
+                }
+                _ => None,
+            })
+            .map(|cat| {
+                let sep = if cat.separator.is_empty() {
+                    ", ".to_string()
+                } else {
+                    cat.separator.clone()
+                };
+                (cat.category_label.clone(), cat.items.join(", "), sep)
+            })
+        else {
+            return;
         };
+
+        self.editing_category_id = Some(category_id);
+        self.cat_separator = separator;
         self.cat_label_input.update(cx, |i, cx| {
-            i.set_value(cat.category_label.clone());
+            i.set_value(label);
             cx.notify();
         });
         self.cat_items_input.update(cx, |i, cx| {
-            i.set_value(cat.items.join(", "));
+            i.set_value(items_joined);
             cx.notify();
         });
         self.active_dialog = Some(Dialog::EditCategory {
@@ -914,9 +973,21 @@ impl WorkspaceView {
         self.persist_active_doc(cx);
     }
 
+    pub fn active_drag_slide(&self, item_id: ItemId) -> Option<DragSlideEntry> {
+        let slide = self.drag_slides.get(&item_id).copied()?;
+        if slide.started_at.elapsed() < Duration::from_millis(240) {
+            Some(slide)
+        } else {
+            None
+        }
+    }
+
     pub fn begin_editor_drag(&mut self, kind: EditorDragKind) {
         self.active_drag_item = Some(kind);
         self.drag_did_reorder = false;
+        self.active_drag_height = None;
+        self.last_drag_swap_at = None;
+        self.drag_slides.retain(|_, s| s.started_at.elapsed() < Duration::from_millis(240));
     }
 
     pub fn handle_editor_drag_move(
@@ -927,7 +998,19 @@ impl WorkspaceView {
         target_bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if dragged == target || !target_bounds.contains(&mouse_pos) {
+        if dragged == target {
+            if target_bounds.size.height > px(0.0) {
+                self.active_drag_height = Some(f32::from(target_bounds.size.height));
+            }
+            return;
+        }
+        if !target_bounds.contains(&mouse_pos) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_drag_swap_at
+            && now.duration_since(last) < Duration::from_millis(65)
+        {
             return;
         }
         let Some(active_id) = self.active_doc_id else {
@@ -939,8 +1022,9 @@ impl WorkspaceView {
         let Some((from_idx, to_idx)) = drag_item_index_pair_in_doc(doc, dragged, target) else {
             return;
         };
-        // Directional midpoint hysteresis prevents rapid oscillation across unequal card heights.
-        let threshold = target_bounds.size.height * 0.35;
+        let target_h = f32::from(target_bounds.size.height);
+        // Directional hysteresis + clamped threshold prevents oscillation across unequal row heights.
+        let threshold = px((target_h * 0.40).clamp(12.0, 44.0));
         let crossed = if from_idx < to_idx {
             mouse_pos.y >= target_bounds.top() + threshold
         } else {
@@ -949,9 +1033,50 @@ impl WorkspaceView {
         if !crossed {
             return;
         }
+
+        let displaced_info = displaced_item_ids_in_doc(doc, dragged, target);
         if reorder_item_in_doc(doc, dragged, target) {
+            if let Some((dragged_id, displaced_ids, moved_down)) = displaced_info {
+                let gap = drag_kind_gap_px(dragged);
+                let dragged_h = self.active_drag_height.unwrap_or(target_h);
+                let sibling_step = (dragged_h + gap).clamp(26.0, 160.0);
+                let count = displaced_ids.len().max(1) as f32;
+                let self_step = ((target_h + gap) * count).clamp(26.0, 180.0);
+
+                self.drag_slides
+                    .retain(|_, s| now.duration_since(s.started_at) < Duration::from_millis(240));
+                self.drag_slide_seq = self.drag_slide_seq.wrapping_add(1);
+                let seq = self.drag_slide_seq;
+
+                let sibling_offset = if moved_down {
+                    sibling_step
+                } else {
+                    -sibling_step
+                };
+                for sib_id in displaced_ids {
+                    self.drag_slides.insert(
+                        sib_id,
+                        DragSlideEntry {
+                            initial_offset_y: sibling_offset,
+                            seq,
+                            started_at: now,
+                        },
+                    );
+                }
+                let self_offset = if moved_down { -self_step } else { self_step };
+                self.drag_slides.insert(
+                    dragged_id,
+                    DragSlideEntry {
+                        initial_offset_y: self_offset,
+                        seq,
+                        started_at: now,
+                    },
+                );
+            }
+
             self.active_drag_item = Some(dragged.clone());
             self.drag_did_reorder = true;
+            self.last_drag_swap_at = Some(now);
             cx.notify();
         }
     }
@@ -960,10 +1085,12 @@ impl WorkspaceView {
         let did_reorder = self.drag_did_reorder;
         self.active_drag_item = None;
         self.drag_did_reorder = false;
+        self.active_drag_height = None;
+        self.last_drag_swap_at = None;
         if did_reorder {
             self.persist_active_doc(cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     pub fn toggle_entry_enabled(
@@ -1031,14 +1158,6 @@ impl WorkspaceView {
             self.collapsed_masters.remove(&root_id);
         } else {
             self.collapsed_masters.insert(root_id);
-        }
-    }
-
-    pub fn toggle_document_menu(&mut self) {
-        if self.active_dialog == Some(Dialog::DocumentMenu) {
-            self.active_dialog = None;
-        } else {
-            self.active_dialog = Some(Dialog::DocumentMenu);
         }
     }
 

@@ -12,6 +12,5 @@ pub mod pdf;
 pub mod platform;
 pub mod privacy;
 pub mod runtime;
-pub mod theme;
 pub mod ui;
 pub mod updater;

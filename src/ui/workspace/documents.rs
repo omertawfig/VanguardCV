@@ -101,10 +101,14 @@ impl WorkspaceView {
     }
 
     pub fn active_proposals(&self) -> Vec<UiProposal> {
+        self.active_proposals_slice().to_vec()
+    }
+
+    pub fn active_proposals_slice(&self) -> &[UiProposal] {
         self.active_doc_id
             .and_then(|id| self.proposals.get(&id))
-            .cloned()
-            .unwrap_or_default()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn active_ats_score(&self) -> Option<&AtsScore> {
@@ -189,9 +193,26 @@ impl WorkspaceView {
             .unwrap_or(self.viewport_width >= 860.0)
     }
 
+    pub fn expanded_sidebar_width(&self) -> f32 {
+        if self.viewport_width < 1020.0 {
+            204.0
+        } else {
+            228.0
+        }
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        if self.is_sidebar_visible() {
+            self.expanded_sidebar_width()
+        } else {
+            56.0
+        }
+    }
+
     pub fn toggle_sidebar(&mut self) {
         let currently_visible = self.is_sidebar_visible();
         self.sidebar_user_toggle = Some(!currently_visible);
+        self.sidebar_anim_gen = self.sidebar_anim_gen.wrapping_add(1).max(1);
     }
 
     pub fn is_compact(&self) -> bool {
@@ -203,16 +224,7 @@ impl WorkspaceView {
     }
 
     pub fn content_width(&self) -> f32 {
-        let sidebar_w = if self.is_sidebar_visible() {
-            if self.viewport_width < 1020.0 {
-                204.0
-            } else {
-                228.0
-            }
-        } else {
-            0.0
-        };
-        (self.viewport_width - sidebar_w).max(320.0)
+        (self.viewport_width - self.sidebar_width()).max(320.0)
     }
 
     pub fn page_padding_x(&self) -> Pixels {
@@ -363,11 +375,13 @@ impl WorkspaceView {
         if page == WorkspaceViewPage::Preview {
             self.flush_pending_now();
             self.trigger_pdf_preview_render(cx);
-        } else if page == WorkspaceViewPage::Editor
-            && self.split_preview_open
-            && self.rendered_images.is_empty()
-        {
-            self.trigger_pdf_preview_render(cx);
+        } else if page == WorkspaceViewPage::Editor && self.split_preview_open {
+            if self.current_view == WorkspaceViewPage::Privacy {
+                self.flush_pending_now();
+                self.trigger_pdf_preview_render(cx);
+            } else if self.rendered_images.is_empty() {
+                self.trigger_pdf_preview_render(cx);
+            }
         } else if page == WorkspaceViewPage::Settings {
             self.refresh_snapshots();
             if self.available_models.is_empty() && !self.models_loading && self.is_ai_configured() {

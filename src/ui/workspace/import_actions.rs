@@ -169,7 +169,7 @@ impl WorkspaceView {
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
                 self.notify(format!(
-                    "Imported \"{final_title}\" as a Master CV. Enter your personal details in Personal info."
+                    "Imported \"{final_title}\" as a Master CV. Add your details in Contact header inside the CV editor."
                 ));
             }
             Err(err) => {
@@ -268,11 +268,11 @@ impl WorkspaceView {
 
         let applied_skill_ids: Vec<String> = self.variation_skills.iter().cloned().collect();
         let job_ctx = JobContext {
-            company_name: company.clone(),
+            company_name: company,
             target_role: role.clone(),
             job_description_raw: jd.clone(),
             application_url: None,
-            applied_skill_ids: applied_skill_ids.clone(),
+            applied_skill_ids,
             ats_match_score: None,
         };
 

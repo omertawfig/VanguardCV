@@ -24,7 +24,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
             .child(render_empty_state(
                 IconName::File,
                 "No CV selected",
-                "Open a CV from CV library to preview or export its PDF.",
+                "Open a CV from CV library to preview or export as PDF or DOCX.",
                 theme,
             ))
             .child(render_button(
@@ -43,13 +43,9 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
     let zoom = workspace.preview_zoom;
     let page_count = workspace.rendered_images.len();
     let is_rendering = workspace.is_rendering_pdf;
-    let is_exporting = workspace.is_exporting_pdf;
+    let is_exporting = workspace.is_exporting;
     let pad_x = workspace.page_padding_x();
-    let sidebar_offset = if workspace.is_sidebar_visible() {
-        if workspace.viewport_width < 1020.0 { 204.0 } else { 228.0 }
-    } else {
-        0.0
-    };
+    let sidebar_offset = workspace.sidebar_width();
     let avail_paper_w = (workspace.viewport_width - sidebar_offset - f32::from(pad_x) * 2.0 - 48.0)
         .clamp(280.0, 1100.0);
 
@@ -133,7 +129,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                             if is_exporting {
                                 "Exporting…"
                             } else {
-                                "Export PDF"
+                                "Export"
                             },
                             Some(IconName::Download),
                             ButtonVariant::Primary,

@@ -488,11 +488,6 @@ impl TextInput {
         self
     }
 
-    pub fn with_read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
-        self
-    }
-
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only != read_only {
             self.read_only = read_only;
@@ -507,23 +502,12 @@ impl TextInput {
         }
     }
 
-    pub fn is_masked(&self) -> bool {
-        self.masked
-    }
-
     pub fn on_change(
         mut self,
         callback: impl Fn(&str, &mut Window, &mut Context<Self>) + Send + Sync + 'static,
     ) -> Self {
         self.on_change = Some(Arc::new(callback));
         self
-    }
-
-    pub fn set_on_change(
-        &mut self,
-        callback: impl Fn(&str, &mut Window, &mut Context<Self>) + Send + Sync + 'static,
-    ) {
-        self.on_change = Some(Arc::new(callback));
     }
 
     pub fn text(&self) -> &str {
@@ -1304,7 +1288,7 @@ impl Element for TextElement {
             content_to_masked_byte(&content, selected_range.start)
                 ..content_to_masked_byte(&content, selected_range.end)
         } else {
-            selected_range.clone()
+            selected_range
         };
 
         let selection_color = t.selection_bg;

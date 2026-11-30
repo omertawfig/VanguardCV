@@ -393,17 +393,6 @@ impl SearchProfile {
         }
     }
 
-    /// Builds a concise general search string (title + up to 2 keywords).
-    pub fn to_search_query(&self) -> String {
-        let title_clean = sanitize_query_term(&self.title);
-        let mut parts: Vec<String> = Vec::new();
-        if !title_clean.is_empty() {
-            parts.push(title_clean);
-        }
-        parts.extend(self.distinct_active_keywords(2));
-        parts.join(" ")
-    }
-
     /// Builds a broader fallback query using only the role title.
     pub fn broad_title_query(&self) -> String {
         sanitize_query_term(&self.title)

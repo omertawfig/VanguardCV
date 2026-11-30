@@ -134,6 +134,79 @@ mod drag_reorder_tests {
     }
 
     #[::core::prelude::v1::test]
+    fn displaced_item_ids_tracks_downward_and_upward_single_and_multi_step_slides() {
+        let mut doc = crate::mocks::sample_root_document();
+        assert!(doc.body.sections.len() >= 3);
+        let s0 = doc.body.sections[0].id;
+        let s1 = doc.body.sections[1].id;
+        let s2 = doc.body.sections[2].id;
+
+        // Multi-step downward drag (s0 -> s2) displaces [s1, s2] upward (moved_down = true)
+        let down = displaced_item_ids_in_doc(
+            &doc,
+            &EditorDragKind::Section { section_id: s0 },
+            &EditorDragKind::Section { section_id: s2 },
+        )
+        .expect("downward displacement");
+        assert_eq!(down, (s0, vec![s1, s2], true));
+
+        // Multi-step upward drag (s2 -> s0) displaces [s0, s1] downward (moved_down = false)
+        let up = displaced_item_ids_in_doc(
+            &doc,
+            &EditorDragKind::Section { section_id: s2 },
+            &EditorDragKind::Section { section_id: s0 },
+        )
+        .expect("upward displacement");
+        assert_eq!(up, (s2, vec![s0, s1], false));
+
+        // Self-to-self returns None
+        assert!(displaced_item_ids_in_doc(
+            &doc,
+            &EditorDragKind::Section { section_id: s1 },
+            &EditorDragKind::Section { section_id: s1 },
+        )
+        .is_none());
+
+        // Bullet displacement inside TimelineEntries (ensure >= 3 bullets in fixture)
+        let (exp_sec_id, e0, b0, b1, b2) = doc
+            .body
+            .sections
+            .iter_mut()
+            .find_map(|s| match &mut s.kind {
+                SectionKind::TimelineEntries { entries } => entries.first_mut().map(|e| {
+                    while e.bullets.len() < 3 {
+                        e.bullets.push(BulletItem::new("Additional achievement"));
+                    }
+                    (
+                        s.id,
+                        e.id,
+                        e.bullets[0].id,
+                        e.bullets[1].id,
+                        e.bullets[2].id,
+                    )
+                }),
+                _ => None,
+            })
+            .expect("timeline entry");
+
+        let bullet_down = displaced_item_ids_in_doc(
+            &doc,
+            &EditorDragKind::Bullet {
+                section_id: exp_sec_id,
+                entry_id: Some(e0),
+                bullet_id: b0,
+            },
+            &EditorDragKind::Bullet {
+                section_id: exp_sec_id,
+                entry_id: Some(e0),
+                bullet_id: b2,
+            },
+        )
+        .expect("bullet downward displacement");
+        assert_eq!(bullet_down, (b0, vec![b1, b2], true));
+    }
+
+    #[::core::prelude::v1::test]
     fn toggle_visibility_proposal_hides_sections_entries_bullets_and_skill_categories() {
         let mut doc = crate::mocks::sample_root_document();
         let last_sec_id = doc.body.sections.last().expect("section").id;

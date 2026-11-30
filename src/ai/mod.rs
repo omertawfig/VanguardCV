@@ -1,8 +1,7 @@
 //! Multi-provider AI engine (Official OpenAI Sign in with ChatGPT + Official
-//! Google Gemini API), `omp` skills registry, and inline diffing.
+//! Google Gemini API) and `omp` skills registry.
 
 pub mod chatgpt;
-pub mod diff_engine;
 pub mod gemini;
 pub mod provider;
 pub mod skill_registry;

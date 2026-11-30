@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::contracts::ItemId;
+use crate::contracts::{ItemId, SectionKind};
 use crate::ui::components::ui::{
     ButtonVariant, IconName, render_button, render_icon, render_input_box,
     render_multiline_input_box, render_selectable_pill, render_toggle,
@@ -120,7 +120,7 @@ pub(super) fn render_rename_section_modal(
                     false,
                     theme,
                     cx.listener(move |this, _, _, cx| {
-                        this.delete_section(section_id, cx);
+                        this.open_confirm_delete_section_dialog(section_id);
                         cx.notify();
                     }),
                 ))
@@ -446,7 +446,7 @@ pub(super) fn render_edit_category_modal(
 ) -> Div {
     let separators = [
         (", ", "Comma (, )"),
-        (" Â· ", "Dot ( Â· )"),
+        (" · ", "Dot ( · )"),
         (" - ", "Dash ( - )"),
     ];
     let current_sep = workspace.cat_separator.clone();
@@ -770,7 +770,7 @@ pub(super) fn render_rewrite_bullet_modal(
                                 .text_size(px(11.0))
                                 .text_color(theme.muted)
                                 .child(if selected_count == 0 {
-                                    "None selected Â· default prompt".to_string()
+                                    "None selected · default prompt".to_string()
                                 } else {
                                     format!(
                                         "{selected_count} {} active",
@@ -863,7 +863,7 @@ pub(super) fn render_rewrite_bullet_modal(
                         .min_w_0()
                         .text_size(px(12.0))
                         .text_color(theme.secondary)
-                        .child("Zero-trust PII air-gap active Â· Suggested rewrite will appear inline for your approval."),
+                        .child("Zero-trust PII air-gap active · Suggested rewrite will appear inline for your approval."),
                 ),
         )
         // Footer buttons
@@ -905,6 +905,163 @@ pub(super) fn render_rewrite_bullet_modal(
         "Rewrite achievement with AI",
         Some("Choose which SKILL.md rules and optional guidance to apply to this bullet."),
         true,
+        theme,
+        cx,
+        body,
+    )
+}
+
+
+pub(super) fn render_confirm_delete_section_modal(
+    workspace: &WorkspaceView,
+    section_id: ItemId,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let doc_info = workspace.active_document().and_then(|doc| {
+        let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+        let item_summary = match &sec.kind {
+            SectionKind::Summary { .. } => "Summary paragraph".to_string(),
+            SectionKind::TimelineEntries { entries } => {
+                let bullets: usize = entries.iter().map(|e| e.bullets.len()).sum();
+                format!(
+                    "{} {} · {} {}",
+                    entries.len(),
+                    if entries.len() == 1 { "entry" } else { "entries" },
+                    bullets,
+                    if bullets == 1 { "achievement" } else { "achievements" }
+                )
+            }
+            SectionKind::CategorizedInlineList { categories } => format!(
+                "{} {}",
+                categories.len(),
+                if categories.len() == 1 { "skill category" } else { "skill categories" }
+            ),
+            SectionKind::SimpleBulletList { items } => format!(
+                "{} {}",
+                items.len(),
+                if items.len() == 1 { "item" } else { "items" }
+            ),
+        };
+        Some((sec.title.clone(), item_summary, doc.parent_id.is_some()))
+    });
+
+    let Some((sec_title, item_summary, is_variation)) = doc_info else {
+        return modal_frame(
+            workspace,
+            "Delete section",
+            None,
+            false,
+            theme,
+            cx,
+            crate::ui::components::ui::render_empty_state(
+                IconName::Trash,
+                "Section not found",
+                "This section may have already been removed.",
+                theme,
+            ),
+        );
+    };
+
+    let warning_text = if is_variation {
+        "This section and its contents will be permanently removed from this tailored variation (your Master CV stays unchanged). If you only want to omit it from this PDF, use the section switch instead."
+    } else {
+        "This permanently removes the section and its contents from your Master CV. If you only want to omit it from exported PDFs temporarily, use the section switch instead."
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .p(px(14.0))
+                .rounded(px(6.0))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.0))
+                        .rounded(px(6.0))
+                        .bg(theme.del_bg)
+                        .child(render_icon(IconName::Trash, 17.0, theme.del_text)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.text)
+                                .child(sec_title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.secondary)
+                                .child(item_summary),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .text_color(theme.secondary)
+                .child(warning_text),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(8.0))
+                .child(render_button(
+                    "cancel-delete-section-btn",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_dialog();
+                        cx.notify();
+                    }),
+                ))
+                .child(render_button(
+                    "confirm-delete-section-btn",
+                    "Delete section",
+                    Some(IconName::Trash),
+                    ButtonVariant::Primary,
+                    false,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.delete_section(section_id, cx);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    modal_frame(
+        workspace,
+        "Delete section?",
+        Some("Confirm permanent removal from this CV."),
+        false,
         theme,
         cx,
         body,

@@ -19,7 +19,7 @@
 - **Flexible AI Providers:** Connect using official **Sign in with ChatGPT** (OAuth 2.0 + PKCE) or your own **Google Gemini API** key stored securely in the Windows Credential Manager (never in SQLite).
 - **Job Discovery Tab:** Generate PII-stripped role search profiles per CV, browse live job postings filtered by country, freshness, and remote options, and launch one-click AI CV tailoring.
 - **Inline AI Review & Diffs:** Review, edit, accept, or revert AI-proposed rewrites and visibility toggles with full rationale and ATS alignment scoring.
-- **Embedded Typst PDF Rendering:** Instant live split preview and clean, ATS-friendly PDF export with bundled Libertinus Serif fonts.
+- **Embedded Typst PDF & Matching Word (`.docx`) Export:** Instant live split preview plus clean, ATS-friendly PDF and OOXML `.docx` export with matching Libertinus Serif layout and typography.
 - **Custom AI Skills (`omp`-style):** Enable, disable, import, or author reusable `SKILL.md` tailoring directives.
 - **Clean First Launch:** Every shipped Windows release starts with an empty local SQLite database — zero sample CVs or bundled personal data.
 - **Built-in Windows Auto-Updater:** Checks official GitHub Releases automatically, verifies SHA-256 checksums against `SHA256SUMS.txt`, and installs updates smoothly with an on/off toggle in **Settings → Software updates**.
@@ -28,10 +28,10 @@
 
 Download the latest signed-checksum Windows installer from [**GitHub Releases**](https://github.com/omertawfig/VanguardCV/releases/latest):
 
-1. Run `VanguardCV-Setup-0.0.3-x64.exe` (per-user installer; installs to `%LOCALAPPDATA%\Programs\VanguardCV`).
+1. Run `VanguardCV-Setup-0.0.4-x64.exe` (per-user installer; installs to `%LOCALAPPDATA%\Programs\VanguardCV`).
 2. Verify checksum (optional):
    ```powershell
-   Get-FileHash .\VanguardCV-Setup-0.0.3-x64.exe -Algorithm SHA256
+   Get-FileHash .\VanguardCV-Setup-0.0.4-x64.exe -Algorithm SHA256
    ```
 3. Future updates can be checked, downloaded, and applied automatically from **Settings → Software updates** (toggle **Automatic updates** on or off at any time).
 
@@ -40,7 +40,7 @@ Download the latest signed-checksum Windows installer from [**GitHub Releases**]
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+N` | New job variation wizard |
-| `Ctrl+E` | Export the current CV to PDF |
+| `Ctrl+E` | Export the current CV (PDF or Word `.docx`) |
 | `Ctrl+P` | Open AI Studio / toggle the AI review panel |
 | `Ctrl+Enter` | Accept all pending AI proposals |
 

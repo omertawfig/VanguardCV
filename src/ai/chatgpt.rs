@@ -270,13 +270,6 @@ impl ChatGptClient {
         self
     }
 
-    /// Dynamically sets or replaces the skill registry.
-    pub fn set_skills(&self, skills: Arc<dyn SkillRegistry>) {
-        if let Ok(mut lock) = self.skills.write() {
-            *lock = Some(skills);
-        }
-    }
-
     fn http_client(&self) -> reqwest::Client {
         self.client.read().map(|c| c.clone()).unwrap_or_default()
     }

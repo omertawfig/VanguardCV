@@ -5,8 +5,8 @@
 //! and are not shipped as production backends.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
@@ -217,7 +217,7 @@ impl CvRepository for InMemoryRepository {
                     parent_item_id
                 }
                 _ => {
-                    let new_item = BulletItem::new(origin.0.clone());
+                    let new_item = BulletItem::new(origin.0);
                     let new_id = new_item.id;
                     if let Some(section) = root.body.sections.iter_mut().find(|section| {
                         matches!(section.kind, SectionKind::SimpleBulletList { .. })
@@ -998,96 +998,4 @@ impl AiOrchestrator for MockAiOrchestrator {
         ])
     }
 }
-// ---------------------------------------------------------------------------
-// Skills
-// ---------------------------------------------------------------------------
 
-pub struct MockSkillRegistry {
-    skills: Mutex<Vec<SkillManifest>>,
-}
-
-impl Default for MockSkillRegistry {
-    fn default() -> Self {
-        let skills = vec![
-            SkillManifest {
-                id: "ats_classic_optimizer".to_string(),
-                name: "ATS Classic Optimizer".to_string(),
-                category: "Formatting & ATS".to_string(),
-                version: "1.0.0".to_string(),
-                description: Some("Keeps the CV parseable by classic ATS engines.".to_string()),
-                default_enabled: true,
-                enabled: true,
-                rules: toml::Table::new(),
-                prompt_injection: SkillPromptInjection {
-                    system_directives: "Front-load exact job-description keywords that are \
-                        grounded in the candidate's real experience."
-                        .to_string(),
-                },
-                source_path: None,
-            },
-            SkillManifest {
-                id: "xyz_bullet_enhancer".to_string(),
-                name: "XYZ Bullet Enhancer".to_string(),
-                category: "Writing Quality".to_string(),
-                version: "1.0.0".to_string(),
-                description: Some("Rewrites bullets as Accomplished X by doing Y.".to_string()),
-                default_enabled: true,
-                enabled: true,
-                rules: toml::Table::new(),
-                prompt_injection: SkillPromptInjection {
-                    system_directives: "Rewrite bullets as Accomplished X by doing Y, measured \
-                        by Z. Never invent metrics."
-                        .to_string(),
-                },
-                source_path: None,
-            },
-        ];
-        Self {
-            skills: Mutex::new(skills),
-        }
-    }
-}
-
-impl SkillRegistry for MockSkillRegistry {
-    fn list(&self) -> Vec<SkillManifest> {
-        self.skills.lock().map(|s| s.clone()).unwrap_or_default()
-    }
-
-    fn get(&self, id: &str) -> Option<SkillManifest> {
-        self.list().into_iter().find(|skill| skill.id == id)
-    }
-
-    fn reload(&self) -> Result<Vec<SkillManifest>> {
-        Ok(self.list())
-    }
-
-    fn compose_system_prompt(&self, skill_ids: &[String]) -> Result<String> {
-        let mut prompt = String::new();
-        for id in skill_ids {
-            if let Some(skill) = self.get(id) {
-                prompt.push_str(&skill.prompt_injection.system_directives);
-                prompt.push_str("\n\n");
-            }
-        }
-        Ok(prompt)
-    }
-
-    fn skills_dir(&self) -> PathBuf {
-        PathBuf::from("skills")
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Convenience bundle
-// ---------------------------------------------------------------------------
-
-/// Builds a complete mock [`Services`] bundle for UI development.
-pub fn mock_services() -> Services {
-    Services::new(
-        Arc::new(InMemoryRepository::with_sample_data()),
-        Arc::new(MockPrivacy),
-        Arc::new(MockPdfCompiler),
-        Arc::new(MockAiOrchestrator::default()),
-        Arc::new(MockSkillRegistry::default()),
-    )
-}

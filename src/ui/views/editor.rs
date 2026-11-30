@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -5,11 +7,12 @@ use crate::contracts::{
     AiProposal, AiProviderKind, BulletItem, CvDocument, CvSection, ItemId, SectionKind,
     TimelineEntry,
 };
-use crate::ui::components::ui::{render_checkbox,
-    ButtonVariant, IconName, el_id, render_button, render_diff_text, render_empty_state,
-    render_icon, render_icon_button, render_toggle,
+use crate::ui::components::ui::{
+    ButtonVariant, CheckboxTone, IconName, el_id, render_button, render_checkbox_toned,
+    render_danger_icon_button, render_diff_text, render_empty_state, render_icon,
+    render_icon_button, render_toggle_with_tooltip,
 };
-use crate::ui::theme::{RADIUS_MD, Theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_SM, TEXT_XS, Theme};
 use crate::ui::workspace::{
     DragGhostView, EditorDragKind, EditorDragPayload, UiProposal, WorkspaceView, WorkspaceViewPage,
 };
@@ -48,7 +51,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
     };
     let parent = doc.parent_id.and_then(|pid| workspace.find_document(pid));
     let is_child = doc.parent_id.is_some();
-    let proposals = workspace.active_proposals();
+    let proposals = workspace.active_proposals_slice();
     let ats_detail = workspace.active_ats_score().cloned();
     let stored_ats = doc.job_context.as_ref().and_then(|j| j.ats_match_score);
     let ai_running = workspace.ai_state.is_running;
@@ -267,7 +270,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 .flex_wrap()
                 .gap(px(12.0))
                 .p(px(16.0))
-                .rounded(px(6.0))
+                .rounded(px(RADIUS_LG))
                 .bg(theme.surface)
                 .border_1()
                 .border_color(theme.border)
@@ -286,7 +289,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .items_center()
                                 .justify_center()
                                 .size(px(38.0))
-                                .rounded(px(6.0))
+                                .rounded(px(RADIUS_MD))
                                 .bg(theme.input)
                                 .child(render_icon(IconName::Lock, 18.0, theme.accent)),
                         )
@@ -313,7 +316,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                             div()
                                                 .px(px(6.0))
                                                 .py(px(1.0))
-                                                .rounded(px(4.0))
+                                                .rounded(px(RADIUS_SM))
                                                 .bg(theme.accent_soft)
                                                 .text_color(theme.accent_text)
                                                 .text_size(px(11.0))
@@ -365,7 +368,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     .flex_col()
                     .gap(px(6.0))
                     .p(px(14.0))
-                    .rounded(px(6.0))
+                    .rounded(px(RADIUS_LG))
                     .bg(if ai_error.is_some() {
                         theme.del_bg
                     } else {
@@ -523,7 +526,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .w_full()
                                 .min_w_0()
                                 .p(px(8.0))
-                                .rounded(px(4.0))
+                                .rounded(px(RADIUS_SM))
                                 .bg(theme.input)
                                 .text_size(px(12.0))
                                 .line_height(px(17.0))
@@ -550,7 +553,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     .flex_col()
                     .gap(px(10.0))
                     .p(px(16.0))
-                    .rounded(px(6.0))
+                    .rounded(px(RADIUS_LG))
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
@@ -582,7 +585,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 div()
                                     .px(px(10.0))
                                     .py(px(3.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(RADIUS_SM))
                                     .bg(if is_high {
                                         theme.add_bg
                                     } else {
@@ -617,7 +620,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                         div()
                                             .px(px(7.0))
                                             .py(px(2.0))
-                                            .rounded(px(4.0))
+                                            .rounded(px(RADIUS_SM))
                                             .bg(theme.add_bg)
                                             .text_color(theme.add_text)
                                             .text_size(px(11.0))
@@ -643,7 +646,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                         div()
                                             .px(px(7.0))
                                             .py(px(2.0))
-                                            .rounded(px(4.0))
+                                            .rounded(px(RADIUS_SM))
                                             .bg(theme.del_bg)
                                             .text_color(theme.del_text)
                                             .text_size(px(11.0))
@@ -662,12 +665,6 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 None
             },
             |el, summary_text| {
-                let lines: Vec<String> = summary_text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_string)
-                    .collect();
                 el.child(
                     div()
                         .w_full()
@@ -676,7 +673,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                         .flex_col()
                         .gap(px(10.0))
                         .p(px(16.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RADIUS_LG))
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
@@ -731,7 +728,13 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.0))
-                                .children(lines.into_iter().map(|line| {
+                                .children(
+                                    summary_text
+                                        .lines()
+                                        .map(str::trim)
+                                        .filter(|l| !l.is_empty())
+                                        .map(str::to_string)
+                                        .map(|line| {
                                     let is_heading = line.ends_with(':')
                                         && !line.starts_with('•')
                                         && !line.starts_with('-');
@@ -784,7 +787,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     .flex_wrap()
                     .gap(px(12.0))
                     .p(px(14.0))
-                    .rounded(px(6.0))
+                    .rounded(px(RADIUS_LG))
                     .bg(theme.accent_soft)
                     .border_1()
                     .border_color(theme.accent)
@@ -923,9 +926,9 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(px(14.0))
                 .children(doc.body.sections.iter().map(|sec| {
-                    render_section_card(workspace, doc, sec, is_child, theme, cx)
+                    render_section_card(workspace, doc, sec, proposals, is_child, theme, cx)
                 }))
                 .when(doc.body.sections.is_empty(), |el| {
                     el.child(render_empty_state(
@@ -1025,7 +1028,7 @@ fn render_proposal_card(
         .min_w_0()
         .mt(px(8.0))
         .p(px(12.0))
-        .rounded(px(6.0))
+        .rounded(px(RADIUS_MD))
         .bg(theme.surface)
         .border_1()
         .border_color(accent_color)
@@ -1069,7 +1072,7 @@ fn render_proposal_card(
                                 div()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(RADIUS_SM))
                                     .bg(theme.input)
                                     .border_1()
                                     .border_color(theme.border_soft)
@@ -1084,7 +1087,7 @@ fn render_proposal_card(
                                 div()
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(RADIUS_SM))
                                     .bg(theme.accent_soft)
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1109,7 +1112,7 @@ fn render_proposal_card(
                         .min_w_0()
                         .px(px(10.0))
                         .py(px(8.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RADIUS_MD))
                         .bg(theme.input)
                         .border_1()
                         .border_color(theme.border_soft)
@@ -1142,7 +1145,7 @@ fn render_proposal_card(
                             .min_w_0()
                             .px(px(10.0))
                             .py(px(8.0))
-                            .rounded(px(6.0))
+                            .rounded(px(RADIUS_MD))
                             .bg(theme.input)
                             .border_1()
                             .border_color(theme.border_soft)
@@ -1209,7 +1212,7 @@ fn render_proposal_card(
                                     .h(px(editor_height))
                                     .px(px(10.0))
                                     .py(px(6.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(RADIUS_MD))
                                     .bg(theme.input)
                                     .border_1()
                                     .border_color(theme.accent)
@@ -1226,7 +1229,7 @@ fn render_proposal_card(
                     .w_full()
                     .min_w_0()
                     .p(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(RADIUS_SM))
                     .bg(theme.del_bg)
                     .text_size(px(12.0))
                     .line_height(px(17.0))
@@ -1361,9 +1364,7 @@ fn section_pending_proposals(sec: &CvSection, proposals: &[UiProposal]) -> usize
                 SectionKind::TimelineEntries { entries } => entries
                     .iter()
                     .any(|e| e.bullets.iter().any(|b| b.id == *bullet_id)),
-                SectionKind::SimpleBulletList { items } => {
-                    items.iter().any(|b| b.id == *bullet_id)
-                }
+                SectionKind::SimpleBulletList { items } => items.iter().any(|b| b.id == *bullet_id),
                 _ => false,
             },
             AiProposal::ToggleVisibility { item_id, .. } => {
@@ -1403,6 +1404,91 @@ fn section_count(sec: &CvSection) -> String {
     }
 }
 
+fn render_meta_pill(label: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded_full()
+        .bg(theme.input)
+        .border_1()
+        .border_color(theme.border_soft)
+        .text_size(px(TEXT_XS))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.secondary)
+        .child(label.into())
+}
+
+fn render_hidden_pill(theme: &Theme) -> Div {
+    div()
+        .flex_shrink_0()
+        .px(px(7.0))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(theme.surface_soft)
+        .border_1()
+        .border_color(theme.border_soft)
+        .text_size(px(TEXT_XS))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted)
+        .child("Hidden")
+}
+
+fn render_row_divider(theme: &Theme) -> Div {
+    div()
+        .mx(px(8.0))
+        .my(px(1.0))
+        .h(px(1.0))
+        .bg(theme.border_soft)
+}
+
+/// Wraps a draggable editor card or row inside a stationary hit-testing layout slot
+/// so event.bounds stays completely stable during on_drag_move, while the visual
+/// inner card glides smoothly from its previous slot (DragSlideEntry) to 0.0px.
+pub fn wrap_drag_slot(
+    workspace: &WorkspaceView,
+    item_id: ItemId,
+    drag_target: EditorDragKind,
+    inner: Div,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let slide = workspace.active_drag_slide(item_id);
+    let slot = div()
+        .w_full()
+        .min_w_0()
+        .on_drag_move::<EditorDragPayload>(cx.listener(
+            move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
+                let dragged = event.drag(cx).kind.clone();
+                this.handle_editor_drag_move(
+                    &dragged,
+                    &drag_target,
+                    event.event.position,
+                    event.bounds,
+                    cx,
+                );
+            },
+        ))
+        .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
+            this.finish_editor_drag(cx);
+        }));
+
+    if let Some(slide) = slide {
+        let initial_dy = slide.initial_offset_y;
+        let anim_id = el_id(format!("drag-slide-{item_id}-{}", slide.seq));
+        slot.child(
+            inner.relative().with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(185))
+                    .with_easing(|t| 1.0 - (1.0 - t).powi(4)),
+                move |el, delta| el.top(px(initial_dy * (1.0 - delta))),
+            ),
+        )
+    } else {
+        slot.child(inner)
+    }
+}
+
+
 pub fn render_drag_handle(
     id: impl Into<SharedString>,
     payload: EditorDragPayload,
@@ -1416,9 +1502,9 @@ pub fn render_drag_handle(
         .id(el_id(id))
         .flex_shrink_0()
         .cursor_grab()
-        .px(px(3.0))
-        .py(px(4.0))
-        .rounded(px(4.0))
+        .w(px(18.0))
+        .h(px(20.0))
+        .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
@@ -1441,6 +1527,7 @@ fn render_section_card(
     workspace: &WorkspaceView,
     doc: &CvDocument,
     sec: &CvSection,
+    proposals: &[UiProposal],
     is_child: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
@@ -1450,10 +1537,11 @@ fn render_section_card(
     let sec_id_rename = sec.id;
     let sec_id_delete = sec.id;
     let sec_id_body = sec.id;
-    let sec_pending = section_pending_proposals(sec, &workspace.active_proposals());
+    let sec_pending = section_pending_proposals(sec, proposals);
     let drag_kind = EditorDragKind::Section { section_id: sec.id };
     let is_dragging = workspace.active_drag_item.as_ref() == Some(&drag_kind);
     let target_kind_move = drag_kind.clone();
+    let stack_header = workspace.editor_pane_width() < 460.0;
 
     let is_open = workspace
         .expanded_sections
@@ -1478,16 +1566,19 @@ fn render_section_card(
         SectionKind::SimpleBulletList { .. } => IconName::List,
     };
 
+    let badge_active = is_open && sec.enabled;
+    let collapsed_hover_bg = theme.hover;
+
     let mut card = div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .rounded(px(8.0))
+        .rounded(px(RADIUS_LG))
         .overflow_hidden()
         .border_1()
         .border_color(if is_dragging {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border
         })
@@ -1496,49 +1587,39 @@ fn render_section_card(
         } else {
             theme.surface
         })
-        .when(is_dragging, |s| s.opacity(0.72).shadow_md())
-        .when(!sec.enabled && !is_dragging, |s| s.opacity(0.65))
-        .on_drag_move::<EditorDragPayload>(cx.listener(
-            move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
-                let dragged = event.drag(cx).kind.clone();
-                this.handle_editor_drag_move(
-                    &dragged,
-                    &target_kind_move,
-                    event.event.position,
-                    event.bounds,
-                    cx,
-                );
-            },
-        ))
-        .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
-            this.finish_editor_drag(cx);
-        }));
+        .when(is_dragging, |s| s.opacity(0.58));
 
-    // Section Header row
     card = card.child(
         div()
+            .w_full()
+            .min_w_0()
             .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
+            .when(stack_header, |el| el.flex_col().items_start())
+            .when(!stack_header, |el| {
+                el.flex_row().items_center().justify_between()
+            })
             .gap(px(10.0))
-            .min_h(px(52.0))
+            .min_h(px(54.0))
             .py(px(10.0))
             .px(px(14.0))
             .bg(if is_dragging {
                 theme.accent_soft
+            } else if is_open {
+                theme.surface_elevated
             } else {
                 theme.surface
             })
+            .when(!is_open && !is_dragging, move |el| {
+                el.hover(move |s| s.bg(collapsed_hover_bg))
+            })
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(160.0))
+                    .when(!stack_header, |el| el.flex_1().min_w_0())
+                    .when(stack_header, |el| el.w_full().min_w_0())
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .overflow_hidden()
-                    // Six-dot drag handle
                     .child(render_drag_handle(
                         format!("drag-sec-{}", sec.id),
                         EditorDragPayload {
@@ -1549,21 +1630,37 @@ fn render_section_card(
                         theme,
                         cx,
                     ))
-                    // Section icon badge
                     .child(
                         div()
                             .flex_shrink_0()
-                            .size(px(28.0))
-                            .rounded(px(6.0))
-                            .bg(theme.input)
+                            .size(px(30.0))
+                            .rounded(px(RADIUS_MD))
+                            .bg(if badge_active {
+                                theme.brand_badge_bg
+                            } else {
+                                theme.input
+                            })
                             .border_1()
-                            .border_color(theme.border_soft)
+                            .border_color(if badge_active {
+                                theme.brand_badge_border
+                            } else {
+                                theme.border_soft
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(render_icon(kind_icon, 14.0, theme.secondary)),
+                            .child(render_icon(
+                                kind_icon,
+                                15.0,
+                                if badge_active {
+                                    theme.brand_badge_accent
+                                } else if sec.enabled {
+                                    theme.secondary
+                                } else {
+                                    theme.muted
+                                },
+                            )),
                     )
-                    // Title & count button
                     .child(
                         div()
                             .id(el_id(format!("sec-toggle-{}", sec.id)))
@@ -1575,54 +1672,49 @@ fn render_section_card(
                             .flex_wrap()
                             .gap_x(px(8.0))
                             .gap_y(px(4.0))
-                            .rounded(px(4.0))
-                            .hover(|s| s.opacity(0.85))
+                            .rounded(px(RADIUS_SM))
+                            .hover(|s| s.opacity(0.86))
+                            .active(|s| s.opacity(0.76))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_section_expand(sec_id);
                                 cx.notify();
                             }))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(px(15.0))
+                                    .line_height(px(20.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.text)
+                                    .text_color(if sec.enabled {
+                                        theme.text
+                                    } else {
+                                        theme.muted
+                                    })
                                     .child(sec.title.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .bg(theme.input)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.secondary)
-                                    .child(section_count(sec)),
-                            )
+                            .child(render_meta_pill(section_count(sec), theme))
+                            .when(!sec.enabled, |el| el.child(render_hidden_pill(theme)))
                             .when(sec_pending > 0, |el| {
                                 el.child(
                                     div()
                                         .flex_shrink_0()
                                         .px(px(6.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .py(px(1.5))
+                                        .rounded(px(RADIUS_SM))
                                         .bg(theme.accent_soft)
                                         .text_color(theme.accent_text)
-                                        .text_size(px(11.0))
+                                        .text_size(px(TEXT_XS))
                                         .font_weight(FontWeight::BOLD)
                                         .child(format!("{sec_pending} pending")),
                                 )
                             }),
                     ),
             )
-            // Controls: Rename, Delete, Up/Down reorder, Include toggle, Chevron
             .child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .child(render_icon_button(
                         format!("sec-rename-{}", sec.id),
                         IconName::Edit,
@@ -1634,14 +1726,14 @@ fn render_section_card(
                             cx.notify();
                         }),
                     ))
-                    .child(render_icon_button(
+                    .child(render_danger_icon_button(
                         format!("sec-delete-{}", sec.id),
                         IconName::Trash,
-                        "Delete section",
+                        "Delete section…",
                         false,
                         theme,
                         cx.listener(move |this, _, _, cx| {
-                            this.delete_section(sec_id_delete, cx);
+                            this.open_confirm_delete_section_dialog(sec_id_delete);
                             cx.notify();
                         }),
                     ))
@@ -1652,56 +1744,64 @@ fn render_section_card(
                             .mx(px(2.0))
                             .bg(theme.border_soft),
                     )
-                    .child(render_toggle(
+                    .child(render_toggle_with_tooltip(
                         format!("sec-toggle-enabled-{}", sec.id),
                         sec.enabled,
+                        if sec.enabled {
+                            "Section included in PDF — click to hide"
+                        } else {
+                            "Section hidden from PDF — click to include"
+                        },
                         theme,
                         cx.listener(move |this, _, _, cx| {
                             this.toggle_section_enabled(sec_id_toggle, cx);
                             cx.notify();
                         }),
                     ))
-                    .child(render_icon_button(
-                        format!("sec-chevron-{}", sec.id),
-                        if is_open {
-                            IconName::Down
-                        } else {
-                            IconName::Chevron
-                        },
-                        if is_open {
-                            "Collapse section"
-                        } else {
-                            "Expand section"
-                        },
-                        false,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            this.toggle_section_expand(sec_id_body);
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .rounded(px(RADIUS_MD))
+                            .when(is_open, |el| el.bg(theme.input))
+                            .child(render_icon_button(
+                                format!("sec-chevron-{}", sec.id),
+                                if is_open {
+                                    IconName::Down
+                                } else {
+                                    IconName::Chevron
+                                },
+                                if is_open {
+                                    "Collapse section"
+                                } else {
+                                    "Expand section"
+                                },
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_section_expand(sec_id_body);
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
             ),
     );
 
-    // Section body (when expanded)
     if is_open {
         card = card.child(
             div()
                 .w_full()
                 .min_w_0()
-                .p(px(16.0))
+                .p(px(14.0))
                 .border_t_1()
-                .border_color(theme.border_soft)
-                .bg(theme.surface_soft)
+                .border_color(theme.border)
+                .bg(theme.section_tray)
                 .child(render_section_content(
                     workspace, doc, sec, is_child, theme, cx,
                 )),
         );
     }
 
-    card
+    wrap_drag_slot(workspace, sec.id, target_kind_move, card, cx)
 }
-
 fn render_section_content(
     workspace: &WorkspaceView,
     _doc: &CvDocument,
@@ -1711,10 +1811,14 @@ fn render_section_content(
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let sec_id_for_add = sec.id;
+    let pane_w = workspace.editor_pane_width();
+    let child_indent = if pane_w < 520.0 { 0.0 } else { 50.0 };
 
     match &sec.kind {
         SectionKind::Summary { text } => {
             let summary_sec_id = sec.id;
+            let summary_sec_id_card = sec.id;
+            let hover_border = theme.border_control;
             let proposal = workspace
                 .find_proposal_for_item(sec.id, text)
                 .filter(|p| matches!(p.proposal, AiProposal::SummaryRewrite { .. }));
@@ -1727,19 +1831,26 @@ fn render_section_content(
                 .gap(px(10.0))
                 .child(
                     div()
+                        .id(el_id(format!("summary-card-{}", sec.id)))
                         .w_full()
                         .min_w_0()
+                        .cursor_pointer()
                         .p(px(14.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RADIUS_MD))
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border)
-                        .text_size(px(13.0))
+                        .hover(move |s| s.border_color(hover_border))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_edit_summary_dialog(summary_sec_id_card, cx);
+                            cx.notify();
+                        }))
+                        .text_size(px(TEXT_BASE))
                         .line_height(px(21.0))
-                        .text_color(if text.is_empty() {
+                        .text_color(if text.is_empty() || !sec.enabled {
                             theme.muted
                         } else {
-                            theme.text
+                            theme.body_text
                         })
                         .child(if text.is_empty() {
                             "Write a concise introduction to your experience…".to_string()
@@ -1758,7 +1869,7 @@ fn render_section_content(
                             div()
                                 .flex_1()
                                 .min_w(px(160.0))
-                                .text_size(px(12.0))
+                                .text_size(px(TEXT_SM))
                                 .text_color(theme.muted)
                                 .child("A short, factual introduction to your professional experience."),
                         )
@@ -1790,10 +1901,12 @@ fn render_section_content(
             if entries.is_empty() {
                 list = list.child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(theme.input)
-                        .text_size(px(12.0))
+                        .p(px(12.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_soft)
+                        .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No entries yet. Click below to add your first entry."),
                 );
@@ -1812,7 +1925,7 @@ fn render_section_content(
             } else {
                 "Add entry"
             };
-            list.child(div().pt(px(6.0)).flex().items_center().child(render_button(
+            list.child(div().pt(px(4.0)).flex().items_center().child(render_button(
                 format!("add-entry-{}", sec.id),
                 add_label,
                 Some(IconName::Plus),
@@ -1826,14 +1939,16 @@ fn render_section_content(
             )))
         }
         SectionKind::CategorizedInlineList { categories } => {
-            let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(8.0));
+            let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
             if categories.is_empty() {
                 list = list.child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(theme.input)
-                        .text_size(px(12.0))
+                        .p(px(12.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_soft)
+                        .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No skill categories yet. Add a category to group related skills."),
                 );
@@ -1844,7 +1959,8 @@ fn render_section_content(
                 let cat_sec_id_toggle = sec.id;
                 let cat_id_promote = cat.id;
                 let cat_id_toggle = cat.id;
-                let cat_clone = cat.clone();
+                let cat_id_edit = cat.id;
+                let cat_visible = sec.enabled && cat.enabled;
                 let proposal = workspace
                     .find_proposal_for_item(cat.id, "")
                     .filter(|p| matches!(p.proposal, AiProposal::SkillReorder { .. }));
@@ -1856,6 +1972,12 @@ fn render_section_content(
                 let cat_is_dragging =
                     workspace.active_drag_item.as_ref() == Some(&cat_drag_kind);
                 let cat_target_move = cat_drag_kind.clone();
+                let hover_border = theme.border_control;
+                let skill_count_label = if cat.items.len() == 1 {
+                    "1 skill".to_string()
+                } else {
+                    format!("{} skills", cat.items.len())
+                };
 
                 let mut cat_block = div()
                     .w_full()
@@ -1865,7 +1987,7 @@ fn render_section_content(
                     .gap(px(10.0))
                     .px(px(14.0))
                     .py(px(12.0))
-                    .rounded(px(6.0))
+                    .rounded(px(RADIUS_MD))
                     .bg(if cat_is_dragging {
                         theme.accent_soft
                     } else {
@@ -1873,51 +1995,68 @@ fn render_section_content(
                     })
                     .border_1()
                     .border_color(if cat_is_dragging {
-                        theme.accent
+                        theme.accent_border
                     } else {
                         theme.border
                     })
-                    .when(cat_is_dragging, |s| s.opacity(0.72).shadow_md())
-                    .when(!cat.enabled && !cat_is_dragging, |s| s.opacity(0.6))
-                    .on_drag_move::<EditorDragPayload>(cx.listener(
-                        move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
-                            let dragged = event.drag(cx).kind.clone();
-                            this.handle_editor_drag_move(
-                                &dragged,
-                                &cat_target_move,
-                                event.event.position,
-                                event.bounds,
-                                cx,
-                            );
-                        },
-                    ))
-                    .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
-                        this.finish_editor_drag(cx);
-                    }))
+                    .when(cat_is_dragging, |s| s.opacity(0.58))
+                    .when(!cat_is_dragging, move |s| {
+                        s.hover(move |h| h.border_color(hover_border))
+                    })
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
-                            .flex_wrap()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(160.0))
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
+                                    .items_start()
                                     .gap(px(8.0))
-                                    .child(render_drag_handle(
-                                        format!("drag-cat-{}", cat.id),
-                                        EditorDragPayload {
-                                            kind: cat_drag_kind,
-                                            label: cat.category_label.clone(),
-                                            sublabel: Some(cat.joined_items()),
-                                        },
-                                        theme,
-                                        cx,
-                                    ))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .h(px(20.0))
+                                            .mt(px(-1.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(render_drag_handle(
+                                                format!("drag-cat-{}", cat.id),
+                                                EditorDragPayload {
+                                                    kind: cat_drag_kind,
+                                                    label: cat.category_label.clone(),
+                                                    sublabel: Some(skill_count_label.clone()),
+                                                },
+                                                theme,
+                                                cx,
+                                            ))
+                                            .child(render_checkbox_toned(
+                                                format!("toggle-cat-{}", cat.id),
+                                                cat.enabled,
+                                                16.0,
+                                                CheckboxTone::Accent,
+                                                if cat.enabled {
+                                                    "Category included in PDF — click to hide"
+                                                } else {
+                                                    "Category hidden from PDF — click to include"
+                                                },
+                                                theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_category_enabled(
+                                                        cat_sec_id_toggle,
+                                                        cat_id_toggle,
+                                                        cx,
+                                                    );
+                                                    cx.notify();
+                                                }),
+                                            )),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()
@@ -1925,41 +2064,33 @@ fn render_section_content(
                                             .flex()
                                             .items_center()
                                             .flex_wrap()
-                                            .gap(px(8.0))
+                                            .gap_x(px(8.0))
+                                            .gap_y(px(4.0))
                                             .child(
                                                 div()
                                                     .text_size(px(14.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text)
+                                                    .line_height(px(20.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(if cat_visible {
+                                                        theme.text
+                                                    } else {
+                                                        theme.muted
+                                                    })
                                                     .child(cat.category_label.clone()),
                                             )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(7.0))
-                                                    .py(px(1.5))
-                                                    .rounded_full()
-                                                    .bg(theme.input)
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(theme.muted)
-                                                    .child(format!(
-                                                        "{} {}",
-                                                        cat.items.len(),
-                                                        if cat.items.len() == 1 {
-                                                            "skill"
-                                                        } else {
-                                                            "skills"
-                                                        }
-                                                    )),
-                                            ),
+                                            .child(render_meta_pill(skill_count_label, theme))
+                                            .when(!cat.enabled, |el| {
+                                                el.child(render_hidden_pill(theme))
+                                            }),
                                     ),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .mt(px(-5.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(4.0))
                                     .when(is_child, |el| {
                                         el.child(render_icon_button(
                                             format!("promote-cat-{}", cat.id),
@@ -1977,19 +2108,6 @@ fn render_section_content(
                                             }),
                                         ))
                                     })
-                                    .child(render_toggle(
-                                        format!("toggle-cat-{}", cat.id),
-                                        cat.enabled,
-                                        theme,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.toggle_category_enabled(
-                                                cat_sec_id_toggle,
-                                                cat_id_toggle,
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        }),
-                                    ))
                                     .child(render_icon_button(
                                         format!("edit-cat-{}", cat.id),
                                         IconName::Edit,
@@ -1999,7 +2117,7 @@ fn render_section_content(
                                         cx.listener(move |this, _, _, cx| {
                                             this.open_edit_category_dialog(
                                                 cat_sec_id_edit,
-                                                &cat_clone,
+                                                cat_id_edit,
                                                 cx,
                                             );
                                             cx.notify();
@@ -2009,7 +2127,7 @@ fn render_section_content(
                     )
                     .child(
                         div()
-                            .pl(px(28.0))
+                            .pl(px(child_indent))
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -2018,19 +2136,23 @@ fn render_section_content(
                                 div()
                                     .px(px(8.0))
                                     .py(px(3.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(RADIUS_SM))
                                     .bg(theme.input)
                                     .border_1()
                                     .border_color(theme.border_soft)
-                                    .text_size(px(12.0))
+                                    .text_size(px(TEXT_SM))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
+                                    .text_color(if cat_visible {
+                                        theme.body_text
+                                    } else {
+                                        theme.muted
+                                    })
                                     .child(skill.clone())
                             }))
                             .when(cat.items.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(TEXT_SM))
                                         .text_color(theme.muted)
                                         .child("No skills added yet."),
                                 )
@@ -2047,10 +2169,16 @@ fn render_section_content(
                     ));
                 }
 
-                list = list.child(cat_block);
+                list = list.child(wrap_drag_slot(
+                    workspace,
+                    cat.id,
+                    cat_target_move,
+                    cat_block,
+                    cx,
+                ));
             }
 
-            list.child(div().pt(px(6.0)).flex().items_center().child(render_button(
+            list.child(div().pt(px(4.0)).flex().items_center().child(render_button(
                 format!("add-cat-{}", sec.id),
                 "Add category",
                 Some(IconName::Plus),
@@ -2064,40 +2192,69 @@ fn render_section_content(
             )))
         }
         SectionKind::SimpleBulletList { items } => {
-            let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(6.0));
+            let mut tray = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .p(px(10.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border);
+
             if items.is_empty() {
-                list = list.child(
+                tray = tray.child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(6.0))
-                        .bg(theme.input)
-                        .text_size(px(12.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No items yet. Click \"Add item\" below to get started."),
                 );
-            }
-            for item in items {
-                list = list.child(render_bullet_row(
-                    workspace, sec, None, item, is_child, theme, cx,
-                ));
+            } else {
+                for (idx, item) in items.iter().enumerate() {
+                    if idx > 0 {
+                        tray = tray.child(render_row_divider(theme));
+                    }
+                    tray = tray.child(render_bullet_row(
+                        workspace,
+                        sec,
+                        None,
+                        item,
+                        is_child,
+                        sec.enabled,
+                        theme.surface,
+                        theme,
+                        cx,
+                    ));
+                }
             }
 
-            list.child(div().pt(px(6.0)).flex().items_center().child(render_button(
-                format!("add-bullet-{}", sec.id),
-                "Add item",
-                Some(IconName::Plus),
-                ButtonVariant::Ghost,
-                false,
-                theme,
-                cx.listener(move |this, _, _, cx| {
-                    this.open_add_bullet_dialog(sec_id_for_add, None, cx);
-                    cx.notify();
-                }),
-            )))
+            tray = tray.child(
+                div()
+                    .pt(px(6.0))
+                    .pl(px(4.0))
+                    .flex()
+                    .items_center()
+                    .child(render_button(
+                        format!("add-bullet-{}", sec.id),
+                        "Add item",
+                        Some(IconName::Plus),
+                        ButtonVariant::Ghost,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_add_bullet_dialog(sec_id_for_add, None, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+
+            tray
         }
     }
 }
-
 fn render_timeline_entry(
     workspace: &WorkspaceView,
     sec: &CvSection,
@@ -2114,8 +2271,15 @@ fn render_timeline_entry(
     let entry_id = entry.id;
     let entry_id_toggle = entry.id;
     let entry_id_open = entry.id;
+    let entry_id_open_sub = entry.id;
+    let entry_id_edit = entry.id;
     let sec_id = sec.id;
-    let entry_clone = entry.clone();
+    let sec_id_add = sec.id;
+    let entry_visible = sec.enabled && entry.enabled;
+
+    let pane_w = workspace.editor_pane_width();
+    let stack_entry_hdr = pane_w < 460.0;
+    let child_indent = if pane_w < 520.0 { 14.0 } else { 28.0 };
 
     let entry_drag_kind = EditorDragKind::TimelineEntry {
         section_id: sec.id,
@@ -2124,10 +2288,109 @@ fn render_timeline_entry(
     let entry_is_dragging = workspace.active_drag_item.as_ref() == Some(&entry_drag_kind);
     let entry_target_move = entry_drag_kind.clone();
 
-    let date_text = entry.date_range();
     let active_bullets = entry.bullets.iter().filter(|b| b.enabled).count();
     let total_bullets = entry.bullets.len();
-    let secondary_text = entry.secondary_heading.as_deref().unwrap_or("").trim().to_string();
+    let secondary_text = entry.secondary_heading.clone().unwrap_or_default();
+
+    let date_text = if entry.is_current {
+        if entry.start_date.is_empty() {
+            "Present".to_string()
+        } else {
+            format!("{} – Present", entry.start_date)
+        }
+    } else if let Some(end) = &entry.end_date {
+        if entry.start_date.is_empty() {
+            end.clone()
+        } else {
+            format!("{} – {}", entry.start_date, end)
+        }
+    } else {
+        entry.start_date.clone()
+    };
+
+    let hover_border = theme.border_control;
+    let collapsed_hover_bg = theme.hover;
+
+    let mut action_bar = Some(
+        div()
+            .flex_shrink_0()
+            .when(!stack_entry_hdr, |el| el.mt(px(-5.0)))
+            .when(stack_entry_hdr, |el| {
+                el.pl(px(if pane_w < 380.0 { 0.0 } else { 50.0 }))
+                    .pt(px(2.0))
+                    .flex_wrap()
+            })
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .when(!date_text.trim().is_empty(), |el| {
+                el.child(render_meta_pill(date_text, theme))
+            })
+            .when(is_child, |el| {
+                let sec_id_p = sec.id;
+                let eid_p = entry.id;
+                el.child(render_icon_button(
+                    format!("promote-entry-{}", entry.id),
+                    IconName::Up,
+                    "Promote entry to master",
+                    false,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_promote_dialog(sec_id_p, eid_p, None);
+                        cx.notify();
+                    }),
+                ))
+            })
+            .child({
+                let sec_id_edit = sec.id;
+                render_icon_button(
+                    format!("edit-entry-{}", entry.id),
+                    IconName::Edit,
+                    "Edit entry",
+                    false,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_edit_entry_dialog(sec_id_edit, entry_id_edit, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(render_icon_button(
+                format!("chevron-entry-{}", entry.id),
+                if entry_open {
+                    IconName::Down
+                } else {
+                    IconName::Chevron
+                },
+                if entry_open {
+                    "Collapse achievements"
+                } else {
+                    "Expand achievements"
+                },
+                false,
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    this.toggle_entry_expand(entry_id);
+                    cx.notify();
+                }),
+            )),
+    );
+
+    let show_subtitle = !secondary_text.is_empty() || (!entry_open && total_bullets > 0);
+    let subtitle_text = if !entry_open && total_bullets > 0 {
+        let bullet_label = if total_bullets == 1 {
+            format!("{active_bullets} of 1 achievement")
+        } else {
+            format!("{active_bullets} of {total_bullets} achievements")
+        };
+        if secondary_text.is_empty() {
+            bullet_label
+        } else {
+            format!("{secondary_text} · {bullet_label}")
+        }
+    } else {
+        secondary_text
+    };
 
     let mut container = div()
         .w_full()
@@ -2138,7 +2401,7 @@ fn render_timeline_entry(
         .overflow_hidden()
         .border_1()
         .border_color(if entry_is_dragging {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border
         })
@@ -2147,260 +2410,239 @@ fn render_timeline_entry(
         } else {
             theme.surface
         })
-        .when(entry_is_dragging, |s| s.opacity(0.72).shadow_md())
-        .when(!entry.enabled && !entry_is_dragging, |s| s.opacity(0.6))
-        .on_drag_move::<EditorDragPayload>(cx.listener(
-            move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
-                let dragged = event.drag(cx).kind.clone();
-                this.handle_editor_drag_move(
-                    &dragged,
-                    &entry_target_move,
-                    event.event.position,
-                    event.bounds,
-                    cx,
-                );
-            },
-        ))
-        .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
-            this.finish_editor_drag(cx);
-        }));
+        .when(entry_is_dragging, |s| s.opacity(0.58))
+        .when(!entry_is_dragging, move |s| {
+            s.hover(move |h| h.border_color(hover_border))
+        });
 
-    // Entry header row
+    // Entry header: Row 1 holds [Grip + Checkbox + Primary Heading] <-> [Date + Actions],
+    // while Row 2 gives long role titles (secondary_heading) the full card width at pl(50px)
+    // so they never wrap prematurely beside empty middle whitespace.
     container = container.child(
         div()
+            .w_full()
+            .min_w_0()
             .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(px(10.0))
+            .flex_col()
+            .gap(px(2.0))
             .px(px(14.0))
             .py(px(12.0))
+            .bg(if entry_is_dragging {
+                theme.accent_soft
+            } else {
+                theme.surface
+            })
+            .when(!entry_open && !entry_is_dragging, move |el| {
+                el.hover(move |s| s.bg(collapsed_hover_bg))
+            })
+            // Row 1: Grip + Checkbox + Primary Heading + (wide-viewport Date & Actions)
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(180.0))
+                    .w_full()
+                    .min_w_0()
                     .flex()
-                    .items_center()
+                    .items_start()
+                    .justify_between()
                     .gap(px(10.0))
-                    // Paired drag grip + checkbox cluster
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(render_drag_handle(
-                                format!("drag-entry-{}", entry.id),
-                                EditorDragPayload {
-                                    kind: entry_drag_kind,
-                                    label: if entry.primary_heading.is_empty() {
-                                        "Untitled entry".to_string()
-                                    } else {
-                                        entry.primary_heading.clone()
-                                    },
-                                    sublabel: entry.secondary_heading.clone(),
-                                },
-                                theme,
-                                cx,
-                            ))
-                            .child(render_checkbox(
-                                format!("entry-chk-{}", entry.id),
-                                entry.enabled,
-                                16.0,
-                                theme,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_entry_enabled(sec_id, entry_id_toggle, cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    // Headings
-                    .child(
-                        div()
-                            .id(el_id(format!("entry-title-{}", entry.id)))
                             .flex_1()
                             .min_w_0()
-                            .cursor_pointer()
-                            .rounded(px(4.0))
-                            .hover(|s| s.opacity(0.85))
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_entry_expand(entry_id_open);
-                                cx.notify();
-                            }))
+                            .items_start()
+                            .gap(px(8.0))
+                            // Paired drag grip + Level 2 Accent checkbox optically centered on 9px cap/x-height axis
                             .child(
                                 div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(if entry.primary_heading.is_empty() {
-                                        "Untitled entry".to_string()
-                                    } else {
-                                        entry.primary_heading.clone()
-                                    }),
+                                    .flex_shrink_0()
+                                    .h(px(20.0))
+                                    .mt(px(-1.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(render_drag_handle(
+                                        format!("drag-entry-{}", entry.id),
+                                        EditorDragPayload {
+                                            kind: entry_drag_kind,
+                                            label: if entry.primary_heading.is_empty() {
+                                                "Untitled entry".to_string()
+                                            } else {
+                                                entry.primary_heading.clone()
+                                            },
+                                            sublabel: entry.secondary_heading.clone(),
+                                        },
+                                        theme,
+                                        cx,
+                                    ))
+                                    .child(render_checkbox_toned(
+                                        format!("entry-chk-{}", entry.id),
+                                        entry.enabled,
+                                        16.0,
+                                        CheckboxTone::Accent,
+                                        if entry.enabled {
+                                            "Entry included in PDF — click to hide"
+                                        } else {
+                                            "Entry hidden from PDF — click to include"
+                                        },
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_entry_enabled(sec_id, entry_id_toggle, cx);
+                                            cx.notify();
+                                        }),
+                                    )),
                             )
-                            .when(!secondary_text.is_empty() || (!entry_open && total_bullets > 0), |el| {
-                                let subtitle = if !entry_open && total_bullets > 0 {
-                                    let bullet_label = if total_bullets == 1 {
-                                        format!("{active_bullets} of 1 achievement")
-                                    } else {
-                                        format!("{active_bullets} of {total_bullets} achievements")
-                                    };
-                                    if secondary_text.is_empty() {
-                                        bullet_label
-                                    } else {
-                                        format!("{secondary_text} · {bullet_label}")
-                                    }
-                                } else {
-                                    secondary_text.clone()
-                                };
-                                el.child(
+                            // Primary heading
+                            .child(
+                                div().flex_1().min_w_0().child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.secondary)
-                                        .child(subtitle),
-                                )
+                                        .id(el_id(format!("entry-title-{}", entry.id)))
+                                        .w_full()
+                                        .min_w_0()
+                                        .cursor_pointer()
+                                        .rounded(px(RADIUS_SM))
+                                        .hover(|s| s.opacity(0.86))
+                                        .active(|s| s.opacity(0.76))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_entry_expand(entry_id_open);
+                                            cx.notify();
+                                        }))
+                                        .text_size(px(14.0))
+                                        .line_height(px(20.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if entry_visible {
+                                            theme.text
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .child(if entry.primary_heading.is_empty() {
+                                            "Untitled entry".to_string()
+                                        } else {
+                                            entry.primary_heading.clone()
+                                        }),
+                                ),
+                            )
+                            .when(!entry.enabled, |el| {
+                                el.child(render_hidden_pill(theme))
                             }),
+                    )
+                    .when_some(
+                        if !stack_entry_hdr {
+                            action_bar.take()
+                        } else {
+                            None
+                        },
+                        |el, bar| el.child(bar),
                     ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .when(!date_text.trim().is_empty(), |el| {
-                        el.child(
-                            div()
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(theme.input)
-                                .border_1()
-                                .border_color(theme.border_soft)
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.secondary)
-                                .child(date_text),
-                        )
-                    })
-                    .when(is_child, |el| {
-                        let sec_id_p = sec.id;
-                        let eid_p = entry.id;
-                        el.child(render_icon_button(
-                            format!("promote-entry-{}", entry.id),
-                            IconName::Up,
-                            "Promote entry to master",
-                            false,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_promote_dialog(sec_id_p, eid_p, None);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child({
-                        let sec_id_edit = sec.id;
-                        render_icon_button(
-                            format!("edit-entry-{}", entry.id),
-                            IconName::Edit,
-                            "Edit entry",
-                            false,
-                            theme,
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_edit_entry_dialog(sec_id_edit, &entry_clone, cx);
-                                cx.notify();
-                            }),
-                        )
-                    })
-                    .child(render_icon_button(
-                        format!("chevron-entry-{}", entry.id),
-                        if entry_open {
-                            IconName::Down
-                        } else {
-                            IconName::Chevron
-                        },
-                        "Toggle entry achievements",
-                        false,
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            this.toggle_entry_expand(entry_id);
+            // Row 2: Full-width role/subtitle aligned to exact 50px heading plumb line
+            .when(show_subtitle, |el| {
+                el.child(
+                    div()
+                        .id(el_id(format!("entry-subtitle-{}", entry.id)))
+                        .w_full()
+                        .min_w_0()
+                        .pl(px(50.0))
+                        .pr(px(4.0))
+                        .cursor_pointer()
+                        .rounded(px(RADIUS_SM))
+                        .hover(|s| s.opacity(0.86))
+                        .active(|s| s.opacity(0.76))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_entry_expand(entry_id_open_sub);
                             cx.notify();
-                        }),
-                    )),
-            ),
+                        }))
+                        .text_size(px(TEXT_BASE))
+                        .line_height(px(19.0))
+                        .text_color(if entry_visible {
+                            theme.secondary
+                        } else {
+                            theme.muted
+                        })
+                        .child(subtitle_text),
+                )
+            })
+            // Row 3 (narrow viewports only): stacked Date & Actions bar on the same 50px plumb line
+            .when_some(action_bar, |el, bar| el.child(bar)),
     );
 
-    // Bullets list when open
     if entry_open {
-        let sec_id_b = sec.id;
-        let entry_id_b = entry.id;
-
         let mut bullets_div = div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .bg(theme.surface_soft)
+            .pl(px(child_indent))
+            .pr(px(14.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
             .border_t_1()
-            .border_color(theme.border_soft);
+            .border_color(theme.border_soft)
+            .bg(theme.entry_tray);
 
         if entry.bullets.is_empty() {
             bullets_div = bullets_div.child(
                 div()
-                    .p(px(8.0))
-                    .rounded(px(4.0))
-                    .bg(theme.input)
-                    .text_size(px(12.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .text_size(px(TEXT_BASE))
                     .text_color(theme.muted)
-                    .child("No achievements yet. Add measurable accomplishments for this role."),
+                    .child("No achievements added yet."),
             );
+        } else {
+            for (idx, item) in entry.bullets.iter().enumerate() {
+                if idx > 0 {
+                    bullets_div = bullets_div.child(render_row_divider(theme));
+                }
+                bullets_div = bullets_div.child(render_bullet_row(
+                    workspace,
+                    sec,
+                    Some(entry.id),
+                    item,
+                    is_child,
+                    entry_visible,
+                    theme.entry_tray,
+                    theme,
+                    cx,
+                ));
+            }
         }
 
-        for bullet in &entry.bullets {
-            bullets_div = bullets_div.child(render_bullet_row(
-                workspace,
-                sec,
-                Some(entry.id),
-                bullet,
-                is_child,
-                theme,
-                cx,
-            ));
-        }
-
+        let entry_id_for_add = entry.id;
         bullets_div = bullets_div.child(
-            div().pt(px(4.0)).flex().items_center().child(render_button(
-                format!("add-bullet-to-{}", entry.id),
-                "Add achievement",
-            Some(IconName::Plus),
-            ButtonVariant::Ghost,
-            false,
-            theme,
-                cx.listener(move |this, _, _, cx| {
-                    this.open_add_bullet_dialog(sec_id_b, Some(entry_id_b), cx);
-                    cx.notify();
-                }),
-            )),
+            div()
+                .pt(px(6.0))
+                .pl(px(4.0))
+                .flex()
+                .items_center()
+                .child(render_button(
+                    format!("add-entry-bullet-{}", entry.id),
+                    "Add achievement",
+                    Some(IconName::Plus),
+                    ButtonVariant::Ghost,
+                    false,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_add_bullet_dialog(sec_id_add, Some(entry_id_for_add), cx);
+                        cx.notify();
+                    }),
+                )),
         );
 
         container = container.child(bullets_div);
     }
 
-    container
+    wrap_drag_slot(workspace, entry.id, entry_target_move, container, cx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_bullet_row(
     workspace: &WorkspaceView,
     sec: &CvSection,
     entry_id: Option<ItemId>,
     item: &BulletItem,
     is_child: bool,
+    parent_visible: bool,
+    tray_bg: Rgba,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -2409,8 +2651,11 @@ fn render_bullet_row(
         .filter(|p| matches!(p.proposal, AiProposal::BulletRewrite { .. }));
     let sec_id = sec.id;
     let item_id_chk = item.id;
-    let item_clone = item.clone();
+    let item_id_edit = item.id;
     let ai_running = workspace.ai_state.is_running;
+    let bullet_visible = parent_visible && item.enabled;
+    let has_proposal = proposal.is_some();
+    let is_sliding = workspace.active_drag_slide(item.id).is_some();
 
     let bullet_drag_kind = EditorDragKind::Bullet {
         section_id: sec.id,
@@ -2430,49 +2675,36 @@ fn render_bullet_row(
         }
     };
 
+    let row_hover_bg = theme.hover;
+
     let mut block = div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .rounded(px(6.0))
-        .bg(if bullet_is_dragging {
+        .gap(px(8.0))
+        .px(px(8.0))
+        .py(px(7.0))
+        .rounded(px(RADIUS_SM))
+        .bg(if bullet_is_dragging || has_proposal {
             theme.accent_soft
+        } else if is_sliding {
+            tray_bg
         } else {
-            theme.surface
+            theme.transparent
         })
         .border_1()
-        .border_color(if bullet_is_dragging {
-            theme.accent
+        .border_color(if bullet_is_dragging || has_proposal {
+            theme.accent_border
         } else {
-            theme.border_soft
+            theme.transparent
         })
-        .when(bullet_is_dragging, |s| s.opacity(0.72).shadow_md())
-        .when(!bullet_is_dragging, |s| {
-            let hover_border = theme.border_control;
-            s.hover(move |h| h.border_color(hover_border))
-        })
-        .when(!item.enabled && !bullet_is_dragging, |s| s.opacity(0.55))
-        .on_drag_move::<EditorDragPayload>(cx.listener(
-            move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
-                let dragged = event.drag(cx).kind.clone();
-                this.handle_editor_drag_move(
-                    &dragged,
-                    &bullet_target_move,
-                    event.event.position,
-                    event.bounds,
-                    cx,
-                );
-            },
-        ))
-        .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
-            this.finish_editor_drag(cx);
-        }));
+        .when(bullet_is_dragging, |s| s.opacity(0.58))
+        .when(!bullet_is_dragging && !has_proposal, move |s| {
+            s.hover(move |h| h.bg(row_hover_bg))
+        });
 
-    // Bullet text row
+    // Achievement row: crisp 16px quiet checkbox optically centered on 9px first-line axis
     block = block.child(
         div()
             .flex()
@@ -2487,10 +2719,11 @@ fn render_bullet_row(
                     .flex()
                     .items_start()
                     .gap(px(8.0))
-                    // Paired drag grip + checkbox cluster aligned with first line of text
                     .child(
                         div()
                             .flex_shrink_0()
+                            .h(px(20.0))
+                            .mt(px(-1.0))
                             .flex()
                             .items_center()
                             .gap(px(4.0))
@@ -2508,10 +2741,16 @@ fn render_bullet_row(
                                 theme,
                                 cx,
                             ))
-                            .child(render_checkbox(
+                            .child(render_checkbox_toned(
                                 format!("bullet-chk-{}", item.id),
                                 item.enabled,
                                 16.0,
+                                CheckboxTone::Quiet,
+                                if item.enabled {
+                                    "Achievement included in PDF — click to hide"
+                                } else {
+                                    "Achievement hidden from PDF — click to include"
+                                },
                                 theme,
                                 cx.listener(move |this, _, _, cx| {
                                     this.toggle_bullet_enabled(sec_id, entry_id, item_id_chk, cx);
@@ -2519,23 +2758,26 @@ fn render_bullet_row(
                                 }),
                             )),
                     )
-                    // Bullet text (top-padded 2.5px so 19px first-line center matches 24px controls)
+                    // Achievement prose
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .pt(px(2.5))
-                            .text_size(px(13.0))
-                            .line_height(px(19.0))
-                            .text_color(theme.text)
+                            .text_size(px(TEXT_BASE))
+                            .line_height(px(20.0))
+                            .text_color(if bullet_visible {
+                                theme.body_text
+                            } else {
+                                theme.muted
+                            })
                             .child(item.text.clone()),
                     ),
             )
-            // Bullet actions (aligned with first-line horizontal axis)
+            // Trailing actions aligned with first-line axis
             .child(
                 div()
                     .flex_shrink_0()
-                    .mt(px(-3.0))
+                    .mt(px(-5.0))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
@@ -2581,7 +2823,7 @@ fn render_bullet_row(
                                 this.open_edit_bullet_dialog(
                                     sec_id_edit,
                                     entry_id,
-                                    &item_clone,
+                                    item_id_edit,
                                     cx,
                                 );
                                 cx.notify();
@@ -2591,7 +2833,6 @@ fn render_bullet_row(
             ),
     );
 
-    // Proposal Diff Card if present
     if let Some(prop) = proposal {
         block = block.child(render_proposal_card(
             workspace,
@@ -2602,5 +2843,5 @@ fn render_bullet_row(
         ));
     }
 
-    block
+    wrap_drag_slot(workspace, item.id, bullet_target_move, block, cx)
 }

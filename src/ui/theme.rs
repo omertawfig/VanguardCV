@@ -57,7 +57,15 @@ pub struct Theme {
     pub mode: ThemeMode,
     pub canvas: Rgba,
     pub surface: Rgba,
+    /// Stepped-up header surface for expanded top-level chapter cards.
+    pub surface_elevated: Rgba,
     pub surface_soft: Rgba,
+    /// Deeply recessed tray inside an expanded Level 1 section card so Level 2
+    /// role/category cards float with unmistakable contrast.
+    pub section_tray: Rgba,
+    /// Gently recessed sub-tray inside an expanded Level 2 timeline entry for
+    /// borderless Level 3 achievement rows.
+    pub entry_tray: Rgba,
     pub input: Rgba,
     pub hover: Rgba,
     pub border: Rgba,
@@ -65,16 +73,25 @@ pub struct Theme {
     /// Higher-contrast border (>= 3:1 WCAG 1.4.11) for interactive controls
     /// such as inputs, secondary buttons, checkboxes, and toggles.
     pub border_control: Rgba,
+    /// Tailored neutral fill & border for checked Level 3 (`CheckboxTone::Quiet`)
+    /// checkboxes so leaf points look crisp and intentional without crimson noise.
+    pub checkbox_quiet_bg: Rgba,
+    pub checkbox_quiet_border: Rgba,
     /// High-contrast focus indicator for active text inputs.
     pub focus_ring: Rgba,
     /// Soft translucent outer focus halo around active text inputs.
     pub focus_halo: Rgba,
     pub text: Rgba,
+    /// Comfortable high-contrast prose foreground for leaf bullet points
+    /// (WCAG AAA on `entry_tray` & `surface`, subtly calmer than bold titles).
+    pub body_text: Rgba,
     pub secondary: Rgba,
     pub muted: Rgba,
     pub accent: Rgba,
     pub accent_hover: Rgba,
     pub accent_soft: Rgba,
+    /// Semantic >= 3:1 accent border for active drag slots and inline AI proposals.
+    pub accent_border: Rgba,
     pub accent_text: Rgba,
     /// Foreground color used directly on solid `accent` fills.
     pub on_accent: Rgba,
@@ -111,21 +128,28 @@ impl Theme {
         Self {
             mode: ThemeMode::Dark,
             canvas: rgb(0x101010),
-            surface: rgb(0x1c1c1c),
+            surface: rgb(0x1c1c1e),
+            surface_elevated: rgb(0x222226),
             surface_soft: rgb(0x151515),
-            input: rgb(0x252525),
-            hover: rgb(0x242424),
-            border: rgb(0x2e2e2e),
-            border_soft: rgb(0x242424),
+            section_tray: rgb(0x121214),
+            entry_tray: rgb(0x161618),
+            input: rgb(0x252528),
+            hover: rgb(0x242428),
+            border: rgb(0x2e2e32),
+            border_soft: rgb(0x242428),
             border_control: rgb(0x6f6f76),
+            checkbox_quiet_bg: rgb(0x26262c),
+            checkbox_quiet_border: rgb(0x6e6e78),
             focus_ring: rgb(0xe44b5a),
             focus_halo: rgba(0xe44b5a36),
             text: rgb(0xeeeeef),
+            body_text: rgb(0xdadadf),
             secondary: rgb(0xaaaab0),
             muted: rgb(0x8b8b93),
             accent: rgb(0x840010),
-            accent_hover: rgb(0xb50018),
+            accent_hover: rgb(0xa80016),
             accent_soft: rgb(0x2a1215),
+            accent_border: rgb(0xc43b4d),
             accent_text: rgb(0xe4a0aa),
             on_accent: rgb(0xffffff),
             add_bg: rgb(0x132e1e),
@@ -156,21 +180,28 @@ impl Theme {
         Self {
             mode: ThemeMode::Light,
             canvas: rgb(0xf6f6f6),
-            surface: rgb(0xffffff),
+            surface: rgb(0xfcfcfd),
+            surface_elevated: rgb(0xffffff),
             surface_soft: rgb(0xf0f0f0),
-            input: rgb(0xf0f0f0),
-            hover: rgb(0xf5f5f5),
-            border: rgb(0xe2e2e2),
-            border_soft: rgb(0xe9e9e9),
+            section_tray: rgb(0xefeff2),
+            entry_tray: rgb(0xf8f8fa),
+            input: rgb(0xf0f0f2),
+            hover: rgb(0xefeff3),
+            border: rgb(0xe0e0e4),
+            border_soft: rgb(0xe8e8ec),
             border_control: rgb(0x82828a),
+            checkbox_quiet_bg: rgb(0xececf1),
+            checkbox_quiet_border: rgb(0x72727c),
             focus_ring: rgb(0xa30014),
             focus_halo: rgba(0xa3001426),
             text: rgb(0x252528),
+            body_text: rgb(0x35353b),
             secondary: rgb(0x63636a),
             muted: rgb(0x6b6b73),
             accent: rgb(0x840010),
             accent_hover: rgb(0xa30014),
             accent_soft: rgb(0xfdecee),
+            accent_border: rgb(0xb32437),
             accent_text: rgb(0x9c2539),
             on_accent: rgb(0xffffff),
             add_bg: rgb(0xe6f6eb),
@@ -194,6 +225,70 @@ impl Theme {
             paper_rule: rgb(0x222222),
             paper_border: rgb(0xd0d0d0),
             transparent: rgba(0x00000000),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn relative_luminance(c: Rgba) -> f32 {
+        fn channel(v: f32) -> f32 {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+
+    fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[::core::prelude::v1::test]
+    fn editor_hierarchy_surfaces_preserve_depth_and_wcag_contrast() {
+        for (name, t) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            assert!(
+                relative_luminance(t.section_tray) < relative_luminance(t.entry_tray),
+                "{name}: section_tray must sit deeper than entry_tray"
+            );
+            assert!(
+                relative_luminance(t.entry_tray) < relative_luminance(t.surface),
+                "{name}: entry_tray must sit gently recessed beneath Level 2 surface"
+            );
+            assert!(
+                relative_luminance(t.surface) < relative_luminance(t.surface_elevated),
+                "{name}: surface_elevated must step above base surface"
+            );
+            assert!(
+                contrast_ratio(t.body_text, t.entry_tray) >= 7.0,
+                "{name}: body_text must achieve WCAG AAA (>= 7:1) on entry_tray"
+            );
+            assert!(
+                contrast_ratio(t.text, t.surface) >= 7.0,
+                "{name}: primary text must achieve WCAG AAA (>= 7:1) on surface"
+            );
+            assert!(
+                contrast_ratio(t.muted, t.entry_tray) >= 4.5
+                    && contrast_ratio(t.muted, t.surface) >= 4.5,
+                "{name}: hidden-item muted text must stay >= 4.5:1 WCAG AA without opacity stacking"
+            );
+            assert!(
+                contrast_ratio(t.accent_border, t.accent_soft) >= 3.0
+                    && contrast_ratio(t.accent_border, t.surface) >= 3.0,
+                "{name}: accent_border must achieve >= 3:1 control contrast"
+            );
+            assert!(
+                contrast_ratio(t.checkbox_quiet_border, t.entry_tray) >= 3.0
+                    && contrast_ratio(t.body_text, t.checkbox_quiet_bg) >= 7.0,
+                "{name}: quiet checkbox border (>= 3:1) and checkmark (>= 7:1) must stay crisp"
+            );
         }
     }
 }

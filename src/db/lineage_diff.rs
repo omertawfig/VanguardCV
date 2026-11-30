@@ -24,9 +24,6 @@ pub enum DiffSpanKind {
     Unchanged,
 }
 
-/// Convenience alias for [`DiffSpanKind`].
-pub type SpanKind = DiffSpanKind;
-
 /// An inline span of text indicating whether it was added, removed, or unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextDiffSpan {
@@ -1262,7 +1259,7 @@ mod tests {
             if let SectionKind::TimelineEntries { entries } = &mut section.kind
                 && let Some(entry) = entries.first_mut()
             {
-                entry.bullets.push(new_bullet.clone());
+                entry.bullets.push(new_bullet);
                 added = true;
                 break;
             }

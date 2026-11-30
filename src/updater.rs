@@ -20,8 +20,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-pub const GITHUB_REPO_OWNER: &str = "omertawfig";
-pub const GITHUB_REPO_NAME: &str = "VanguardCV";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/omertawfig/VanguardCV/releases/latest";

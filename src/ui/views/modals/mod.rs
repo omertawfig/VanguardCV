@@ -12,14 +12,14 @@ use crate::ui::views::import_modal::render_import_cv_modal;
 use crate::ui::workspace::{Dialog, WorkspaceView};
 
 use self::content::{
-    render_add_section_modal, render_edit_bullet_modal, render_edit_category_modal,
-    render_edit_entry_modal, render_edit_summary_modal, render_rename_section_modal,
-    render_rewrite_bullet_modal,
+    render_add_section_modal, render_confirm_delete_section_modal, render_edit_bullet_modal,
+    render_edit_category_modal, render_edit_entry_modal, render_edit_summary_modal,
+    render_rename_section_modal, render_rewrite_bullet_modal,
 };
 use self::document::{
     render_compare_modal, render_confirm_delete_cv_modal, render_confirm_reset_app_modal,
-    render_document_menu_modal, render_export_modal, render_new_master_modal,
-    render_new_variation_modal, render_promote_modal, render_rename_modal,
+    render_export_modal, render_new_master_modal, render_new_variation_modal, render_promote_modal,
+    render_rename_modal,
 };
 use self::privacy::{
     render_edit_contact_modal, render_edit_custom_field_modal, render_edit_social_modal,
@@ -41,7 +41,7 @@ pub fn render_modal_overlay(
         }
         Dialog::Compare => render_compare_modal(workspace, theme, cx),
         Dialog::PayloadPreview => render_payload_modal(workspace, theme, cx),
-        Dialog::ExportPdf => render_export_modal(workspace, theme, cx),
+        Dialog::Export => render_export_modal(workspace, theme, cx),
         Dialog::PromoteItem => render_promote_modal(workspace, theme, cx),
         Dialog::EditSummary { .. } => render_edit_summary_modal(workspace, theme, cx),
         Dialog::RenameSection { section_id } => {
@@ -66,9 +66,11 @@ pub fn render_modal_overlay(
         Dialog::EditCustomField { field_id } => {
             render_edit_custom_field_modal(workspace, field_id.is_some(), theme, cx)
         }
-        Dialog::DocumentMenu => render_document_menu_modal(workspace, theme, cx),
         Dialog::ConfirmDeleteCv { doc_id } => {
             render_confirm_delete_cv_modal(workspace, *doc_id, theme, cx)
+        }
+        Dialog::ConfirmDeleteSection { section_id } => {
+            render_confirm_delete_section_modal(workspace, *section_id, theme, cx)
         }
         Dialog::ConfirmResetApp => render_confirm_reset_app_modal(workspace, theme, cx),
         Dialog::RewriteBullet {
@@ -186,4 +188,3 @@ pub(super) fn modal_frame(
                 .child(body),
         )
 }
-

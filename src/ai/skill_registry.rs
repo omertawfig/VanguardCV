@@ -285,7 +285,7 @@ impl SkillRegistry for FileSkillRegistry {
         let content = fs::read_to_string(source)?;
         let manifest = if extension == "md" {
             parse_markdown_manifest(&content)
-                .or_else(|_| plain_markdown_manifest(source, &content))?
+                .unwrap_or_else(|_| plain_markdown_manifest(source, &content))
         } else {
             parse_toml_manifest(&content)?
         };
@@ -504,20 +504,20 @@ fn yaml_escape(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('\r', "").replace('\n', " "))
 }
 
-fn plain_markdown_manifest(path: &Path, content: &str) -> Result<SkillManifest> {
+fn plain_markdown_manifest(path: &Path, content: &str) -> SkillManifest {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("imported-skill");
     let name = stem.replace(['_', '-'], " ");
     let description = first_meaningful_line(content).unwrap_or_else(|| name.clone());
-    Ok(SkillManifest {
+    SkillManifest {
         id: slugify(stem),
         name,
         description: Some(description),
         enabled: true,
         ..SkillManifest::default()
-    })
+    }
 }
 
 fn strip_frontmatter(content: &str) -> &str {

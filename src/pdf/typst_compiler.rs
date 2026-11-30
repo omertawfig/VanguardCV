@@ -247,7 +247,7 @@ fn format_diagnostics(errors: &[SourceDiagnostic]) -> String {
 
 /// Ensures URLs passed to Typst `#link(...)` always have a valid URI scheme
 /// and percent-encoded characters so malformed input never breaks compilation.
-fn normalize_link_url(raw: &str) -> Option<String> {
+pub(crate) fn normalize_link_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

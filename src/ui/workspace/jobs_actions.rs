@@ -770,7 +770,7 @@ impl WorkspaceView {
         self.rendered_images.clear();
         self.preview_error = None;
         self.is_rendering_pdf = false;
-        self.is_exporting_pdf = false;
+        self.is_exporting = false;
         self.editing_proposal_id = None;
         self.active_dialog = None;
 

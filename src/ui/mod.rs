@@ -94,7 +94,7 @@ pub fn run(services: Services) -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 {
-                    let svc = services.clone();
+                    let svc = services;
                     move |window: &mut Window, cx: &mut App| {
                         let view = cx.new(|cx| WorkspaceView::new(svc, cx));
                         let handle = view.read(cx).focus_handle.clone();

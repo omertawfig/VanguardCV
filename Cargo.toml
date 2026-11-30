@@ -5,7 +5,7 @@ ui = []
 
 [package]
 name = "vanguard-cv"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.90"
 authors = ["Omer Tawfig"]
@@ -83,7 +83,6 @@ pdf-extract = "0.12"
 similar = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
-thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

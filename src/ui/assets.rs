@@ -53,6 +53,11 @@ impl AssetSource for VanguardAssets {
                 r#"<path d="M4 12h16m-6-6 6 6-6 6" />"#,
                 r#"</svg>"#
             )),
+            "icons/arrow_left.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M20 12H4m6-6-6 6 6 6" />"#,
+                r#"</svg>"#
+            )),
             "icons/branch.svg" => Some(concat!(
                 r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
                 r#"<circle cx="6" cy="5" r="2" /><circle cx="18" cy="6" r="2" /><circle cx="6" cy="19" r="2" />"#,
@@ -77,6 +82,11 @@ impl AssetSource for VanguardAssets {
             "icons/check.svg" => Some(concat!(
                 r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
                 r#"<path d="m5 12 4 4L19 6" />"#,
+                r#"</svg>"#
+            )),
+            "icons/checkbox_check.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M3.25 8.25 6.5 11.5 12.75 5.25" />"#,
                 r#"</svg>"#
             )),
             "icons/close.svg" => Some(concat!(
@@ -152,6 +162,16 @@ impl AssetSource for VanguardAssets {
                 r#"<path d="M9 6h12M9 12h12M9 18h12M3 6h.01M3 12h.01M3 18h.01" />"#,
                 r#"</svg>"#
             )),
+            "icons/panel_left_close.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18m7-6-3-3 3-3" />"#,
+                r#"</svg>"#
+            )),
+            "icons/panel_left_open.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18m5-12 3 3-3 3" />"#,
+                r#"</svg>"#
+            )),
             _ => None,
         };
 
@@ -169,11 +189,13 @@ impl AssetSource for VanguardAssets {
             "icons/settings.svg".into(),
             "icons/chevron.svg".into(),
             "icons/arrow.svg".into(),
+            "icons/arrow_left.svg".into(),
             "icons/branch.svg".into(),
             "icons/plus.svg".into(),
             "icons/search.svg".into(),
             "icons/lock.svg".into(),
             "icons/check.svg".into(),
+            "icons/checkbox_check.svg".into(),
             "icons/close.svg".into(),
             "icons/download.svg".into(),
             "icons/sun.svg".into(),
@@ -188,6 +210,8 @@ impl AssetSource for VanguardAssets {
             "icons/briefcase.svg".into(),
             "icons/graduation.svg".into(),
             "icons/list.svg".into(),
+            "icons/panel_left_close.svg".into(),
+            "icons/panel_left_open.svg".into(),
         ])
     }
 }

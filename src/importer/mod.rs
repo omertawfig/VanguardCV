@@ -82,18 +82,6 @@ pub enum ImportLineRole {
     Point,
 }
 
-impl ImportLineRole {
-    pub fn short_label(self) -> &'static str {
-        match self {
-            ImportLineRole::Skip => "Skip",
-            ImportLineRole::Section { .. } => "Section",
-            ImportLineRole::Entry => "Entry",
-            ImportLineRole::EntrySubheading => "Role",
-            ImportLineRole::Point => "Point",
-        }
-    }
-}
-
 /// Raw line extracted from DOCX or PDF along with formatting hints.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedLine {

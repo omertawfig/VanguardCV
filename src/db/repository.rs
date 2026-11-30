@@ -731,7 +731,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                         updated_id = Some(origin);
                     }
                     if updated_id.is_none() {
-                        for root_sec in root.body.sections.iter_mut() {
+                        for root_sec in &mut root.body.sections {
                             if root_sec.title.eq_ignore_ascii_case(&section_title)
                                 && let SectionKind::Summary { text: root_text } = &mut root_sec.kind
                             {
@@ -771,11 +771,11 @@ impl crate::contracts::CvRepository for SqliteRepository {
                     // 1. Update matching root bullet by origin_item_id
                     let mut updated_origin = None;
                     if let Some(origin) = origin_item_id {
-                        'outer: for section in root.body.sections.iter_mut() {
+                        'outer: for section in &mut root.body.sections {
                             match &mut section.kind {
                                 SectionKind::TimelineEntries { entries } => {
                                     for entry in entries.iter_mut() {
-                                        for bullet in entry.bullets.iter_mut() {
+                                        for bullet in &mut entry.bullets {
                                             if bullet.id == origin {
                                                 bullet.text = text.clone();
                                                 updated_origin = Some(origin);
@@ -806,12 +806,12 @@ impl crate::contracts::CvRepository for SqliteRepository {
                             id: Uuid::new_v4(),
                             origin_item_id: None,
                             enabled: true,
-                            text: text.clone(),
+                            text,
                         };
                         let new_id = new_bullet.id;
                         let mut appended = false;
 
-                        'entry_match: for section in root.body.sections.iter_mut() {
+                        'entry_match: for section in &mut root.body.sections {
                             if let SectionKind::TimelineEntries { entries } = &mut section.kind {
                                 if let Some(entry_origin) = parent_entry_origin_id
                                     && let Some(target_entry) =
@@ -834,7 +834,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
 
                         // 3. Fallback: append into matching timeline section's first entry or create SimpleBulletList
                         if !appended {
-                            for section in root.body.sections.iter_mut() {
+                            for section in &mut root.body.sections {
                                 let matches_sec = section_origin_id == Some(section.id)
                                     || section.title.eq_ignore_ascii_case(&section_title);
                                 if matches_sec
@@ -873,7 +873,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                 } => {
                     let mut updated_origin = None;
                     if let Some(origin) = origin_item_id {
-                        'outer: for section in root.body.sections.iter_mut() {
+                        'outer: for section in &mut root.body.sections {
                             match &mut section.kind {
                                 SectionKind::SimpleBulletList { items } => {
                                     for bullet in items.iter_mut() {
@@ -886,7 +886,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                                 }
                                 SectionKind::TimelineEntries { entries } => {
                                     for entry in entries.iter_mut() {
-                                        for bullet in entry.bullets.iter_mut() {
+                                        for bullet in &mut entry.bullets {
                                             if bullet.id == origin {
                                                 bullet.text = text.clone();
                                                 updated_origin = Some(origin);
@@ -913,7 +913,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                         let mut appended = false;
 
                         // Prefer matching section by origin_item_id or title
-                        for section in root.body.sections.iter_mut() {
+                        for section in &mut root.body.sections {
                             let matches_sec = section_origin_id == Some(section.id)
                                 || section.title.eq_ignore_ascii_case(&section_title);
                             if matches_sec
@@ -925,7 +925,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                             }
                         }
                         if !appended {
-                            for section in root.body.sections.iter_mut() {
+                            for section in &mut root.body.sections {
                                 if let SectionKind::SimpleBulletList { items } = &mut section.kind {
                                     items.push(new_bullet.clone());
                                     appended = true;
@@ -957,7 +957,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                 } => {
                     let mut updated_origin = None;
                     if let Some(origin) = entry.origin_item_id {
-                        'outer: for section in root.body.sections.iter_mut() {
+                        'outer: for section in &mut root.body.sections {
                             if let SectionKind::TimelineEntries { entries } = &mut section.kind
                                 && let Some(root_entry) =
                                     entries.iter_mut().find(|e| e.id == origin)
@@ -1026,7 +1026,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                         let new_id = new_entry.id;
                         let mut appended = false;
 
-                        for section in root.body.sections.iter_mut() {
+                        for section in &mut root.body.sections {
                             let matches_sec = section_origin_id == Some(section.id)
                                 || section.title.eq_ignore_ascii_case(&section_title);
                             if matches_sec
@@ -1038,7 +1038,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                             }
                         }
                         if !appended {
-                            for section in root.body.sections.iter_mut() {
+                            for section in &mut root.body.sections {
                                 if let SectionKind::TimelineEntries { entries } = &mut section.kind
                                 {
                                     entries.push(new_entry.clone());
@@ -1074,7 +1074,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                 } => {
                     let mut updated_origin = None;
                     if let Some(origin) = origin_item_id {
-                        for section in root.body.sections.iter_mut() {
+                        for section in &mut root.body.sections {
                             if let SectionKind::CategorizedInlineList { categories } =
                                 &mut section.kind
                                 && let Some(cat) = categories.iter_mut().find(|c| c.id == origin)
@@ -1102,7 +1102,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                         let new_id = new_cat.id;
                         let mut appended = false;
 
-                        for section in root.body.sections.iter_mut() {
+                        for section in &mut root.body.sections {
                             let matches_sec = section_origin_id == Some(section.id)
                                 || section.title.eq_ignore_ascii_case(&section_title);
                             if matches_sec
@@ -1115,7 +1115,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                             }
                         }
                         if !appended {
-                            for section in root.body.sections.iter_mut() {
+                            for section in &mut root.body.sections {
                                 if let SectionKind::CategorizedInlineList { categories } =
                                     &mut section.kind
                                 {
@@ -1544,7 +1544,7 @@ mod tests {
         );
 
         // Even a forged parent_id on a persisted Root CV must be rejected
-        let mut forged = root.clone();
+        let mut forged = root;
         forged.parent_id = Some(Uuid::new_v4());
         let err = repo.save_ai_batch(&forged).unwrap_err();
         assert!(
@@ -1675,7 +1675,7 @@ mod tests {
             title: "HONORS AND AWARDS:".to_string(),
             enabled: true,
             kind: SectionKind::SimpleBulletList {
-                items: vec![bullet.clone()],
+                items: vec![bullet],
             },
         });
         repo.save(&root_doc).unwrap();

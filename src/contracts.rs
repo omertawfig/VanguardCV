@@ -28,12 +28,8 @@ pub type ItemId = Uuid;
 
 /// Keys used with [`CvRepository::save_setting`] / [`CvRepository::load_setting`].
 pub mod settings_keys {
-    /// JSON-serialized [`super::AiConfig`].
-    pub const AI_CONFIG: &str = "ai.config";
     /// JSON-serialized UI preferences (theme, pane widths, ...).
     pub const UI_PREFERENCES: &str = "ui.preferences";
-    /// JSON-serialized list of skill ids enabled by default.
-    pub const DEFAULT_SKILL_IDS: &str = "skills.default_enabled";
     /// UUID of the CV marked as Default in the CV library.
     pub const DEFAULT_CV_ID: &str = "workspace.default_cv_id";
     /// Persisted per-CV Job Discovery search profiles keyed by CV source + content hash.
@@ -115,12 +111,6 @@ impl CvSummary {
         self.parent_id.is_none()
     }
 
-    pub fn display_title(&self) -> String {
-        match &self.job_context {
-            Some(ctx) => format!("{} — {}", self.title, ctx.target_role),
-            None => self.title.clone(),
-        }
-    }
 }
 
 impl From<&CvDocument> for CvSummary {
@@ -259,13 +249,6 @@ impl SanitizedCvBody {
         self.sections.iter().find(|s| s.id == id)
     }
 
-    pub fn section_mut(&mut self, id: ItemId) -> Option<&mut CvSection> {
-        self.sections.iter_mut().find(|s| s.id == id)
-    }
-
-    pub fn enabled_sections(&self) -> impl Iterator<Item = &CvSection> {
-        self.sections.iter().filter(|s| s.enabled)
-    }
 
     /// Every bullet in the body, in document order.
     pub fn bullets(&self) -> Vec<&BulletItem> {
@@ -326,47 +309,6 @@ impl SanitizedCvBody {
         None
     }
 
-    /// Finds the section that owns a given bullet.
-    pub fn section_of_bullet(&self, bullet_id: ItemId) -> Option<&CvSection> {
-        self.sections.iter().find(|section| match &section.kind {
-            SectionKind::TimelineEntries { entries } => entries
-                .iter()
-                .any(|e| e.bullets.iter().any(|b| b.id == bullet_id)),
-            SectionKind::SimpleBulletList { items } => items.iter().any(|b| b.id == bullet_id),
-            SectionKind::Summary { .. } | SectionKind::CategorizedInlineList { .. } => false,
-        })
-    }
-
-    /// Finds any item (section, entry, bullet, skill category) by id.
-    pub fn contains_item(&self, id: ItemId) -> bool {
-        for section in &self.sections {
-            if section.id == id {
-                return true;
-            }
-            match &section.kind {
-                SectionKind::TimelineEntries { entries } => {
-                    if entries
-                        .iter()
-                        .any(|e| e.id == id || e.bullets.iter().any(|b| b.id == id))
-                    {
-                        return true;
-                    }
-                }
-                SectionKind::CategorizedInlineList { categories } => {
-                    if categories.iter().any(|c| c.id == id) {
-                        return true;
-                    }
-                }
-                SectionKind::SimpleBulletList { items } => {
-                    if items.iter().any(|b| b.id == id) {
-                        return true;
-                    }
-                }
-                SectionKind::Summary { .. } => {}
-            }
-        }
-        false
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,16 +347,6 @@ pub enum SectionKind {
     SimpleBulletList { items: Vec<BulletItem> },
 }
 
-impl SectionKind {
-    pub fn entry_count(&self) -> usize {
-        match self {
-            SectionKind::TimelineEntries { entries } => entries.len(),
-            SectionKind::CategorizedInlineList { categories } => categories.len(),
-            SectionKind::SimpleBulletList { items } => items.len(),
-            SectionKind::Summary { .. } => 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineEntry {
@@ -1003,11 +935,6 @@ pub struct AtsScore {
     pub score: u8,
 }
 
-impl AtsScore {
-    pub fn normalized_score(&self) -> f32 {
-        f32::from(self.score.min(100)) / 100.0
-    }
-}
 
 /// Request for the full "Generate Job Variation" agent run.
 #[derive(Debug, Clone)]

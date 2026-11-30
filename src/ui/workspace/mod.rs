@@ -38,7 +38,7 @@ use crate::db::sync::DebouncedSaver;
 use crate::importer::{ImportDraft, ImportLineRole, ImportSectionKind};
 use crate::pdf::exporter;
 use crate::ui::components::ui::{tooltip_view,
-    ButtonVariant, IconName, el_id, render_brand_logo_badge, render_button, render_icon, render_icon_button,
+    ButtonVariant, IconName, el_id, render_button, render_icon, render_icon_button,
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::{self, Theme, ThemeMode};
@@ -110,6 +110,13 @@ pub enum LibrarySort {
     Name,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFormat {
+    #[default]
+    Pdf,
+    Docx,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
     NewMaster,
@@ -119,7 +126,7 @@ pub enum Dialog {
     },
     Compare,
     PayloadPreview,
-    ExportPdf,
+    Export,
     PromoteItem,
     EditSummary {
         section_id: ItemId,
@@ -153,9 +160,11 @@ pub enum Dialog {
     EditCustomField {
         field_id: Option<ItemId>,
     },
-    DocumentMenu,
     ConfirmDeleteCv {
         doc_id: DocumentId,
+    },
+    ConfirmDeleteSection {
+        section_id: ItemId,
     },
     ConfirmResetApp,
     RewriteBullet {
@@ -455,26 +464,39 @@ impl DragGhostView {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DragSlideEntry {
+    pub initial_offset_y: f32,
+    pub seq: u64,
+    pub started_at: std::time::Instant,
+}
+
 impl Render for DragGhostView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         div()
+            .relative()
             .max_w(px(340.0))
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(6.0))
-            .bg(t.surface)
+            .bg(t.surface_elevated)
             .border_1()
-            .border_color(t.accent)
+            .border_color(t.focus_ring)
             .shadow_lg()
-            .opacity(0.95)
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex_shrink_0()
-                    .child(render_icon(IconName::Grip, 14.0, t.accent)),
+                    .size(px(22.0))
+                    .rounded(px(4.0))
+                    .bg(t.accent_soft)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(render_icon(IconName::Grip, 13.0, t.focus_ring)),
             )
             .child(
                 div()
@@ -482,14 +504,14 @@ impl Render for DragGhostView {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .gap(px(1.0))
                     .overflow_hidden()
                     .child(
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .truncate()
                             .child(self.label.clone()),
                     )
                     .when_some(self.sublabel.clone(), |el, sub| {
@@ -497,11 +519,16 @@ impl Render for DragGhostView {
                             div()
                                 .text_size(px(11.0))
                                 .text_color(t.secondary)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
+                                .truncate()
                                 .child(sub),
                         )
                     }),
+            )
+            .with_animation(
+                "drag-ghost-pickup",
+                Animation::new(Duration::from_millis(120))
+                    .with_easing(|x| 1.0 - (1.0 - x).powi(3)),
+                |el, delta| el.opacity(0.76 + delta * 0.21).top(px((1.0 - delta) * 3.0)),
             )
     }
 }
@@ -535,6 +562,8 @@ pub struct WorkspaceView {
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub sidebar_user_toggle: Option<bool>,
+    /// Incremented on every sidebar expand/collapse click to drive smooth width & icon animations.
+    pub sidebar_anim_gen: u64,
     pub library_query: String,
     pub library_sort: LibrarySort,
     pub library_filter: LibraryFilter,
@@ -550,10 +579,15 @@ pub struct WorkspaceView {
     pub preview_pan_state: Option<PreviewPanState>,
     pub active_drag_item: Option<EditorDragKind>,
     pub drag_did_reorder: bool,
+    pub drag_slides: HashMap<ItemId, DragSlideEntry>,
+    pub drag_slide_seq: u64,
+    pub active_drag_height: Option<f32>,
+    pub last_drag_swap_at: Option<std::time::Instant>,
     pub rendered_images: Vec<Arc<RenderImage>>,
     pub preview_error: Option<String>,
     pub is_rendering_pdf: bool,
-    pub is_exporting_pdf: bool,
+    pub is_exporting: bool,
+    pub export_format: ExportFormat,
     pub save_generation: u64,
     pub pdf_render_generation: u64,
 
@@ -690,7 +724,7 @@ impl WorkspaceView {
             ThemeMode::Light => Theme::light(),
         };
 
-        // Load all documents from repository; start with no CV loaded in Current Document
+        // Load all documents from repository; start on CV library with no CV open yet
         // so the user explicitly chooses a CV from CV library or the sidebar switcher.
         let docs = load_all_documents(&services);
         let active_doc_id: Option<DocumentId> = None;
@@ -807,7 +841,7 @@ impl WorkspaceView {
         } else {
             ai_cfg.gemini_model.clone()
         };
-        let initial_gemini_key = ai_cfg.gemini_api_key.clone().unwrap_or_default();
+        let initial_gemini_key = ai_cfg.gemini_api_key.unwrap_or_default();
         let gemini_key_configured = !initial_gemini_key.trim().is_empty();
         let gemini_api_key_input = cx.new(|cx| {
             TextInput::new(cx)
@@ -886,6 +920,7 @@ impl WorkspaceView {
             viewport_width: 1280.0,
             viewport_height: 820.0,
             sidebar_user_toggle: None,
+            sidebar_anim_gen: 0,
             library_query: String::new(),
             library_sort: LibrarySort::LastEdited,
             library_filter: LibraryFilter::All,
@@ -901,10 +936,15 @@ impl WorkspaceView {
             preview_pan_state: None,
             active_drag_item: None,
             drag_did_reorder: false,
+            drag_slides: HashMap::new(),
+            drag_slide_seq: 0,
+            active_drag_height: None,
+            last_drag_swap_at: None,
             rendered_images: Vec::new(),
             preview_error: None,
             is_rendering_pdf: false,
-            is_exporting_pdf: false,
+            is_exporting: false,
+            export_format: ExportFormat::Pdf,
             save_generation: 0,
             pdf_render_generation: 0,
             master_title_input,
@@ -1259,7 +1299,7 @@ mod editor_actions;
 mod import_actions;
 mod jobs_actions;
 mod render;
-pub use render::{drag_item_index_pair_in_doc, reorder_item_in_body, reorder_item_in_doc};
+pub use render::{displaced_item_ids_in_doc, drag_item_index_pair_in_doc, drag_kind_gap_px, reorder_item_in_body, reorder_item_in_doc};
 mod settings_actions;
 
 #[cfg(test)]

@@ -8,10 +8,6 @@ use anyhow::Result;
 
 use crate::contracts::{CvDocument, CvRepository, DocumentId, SnapshotSummary};
 
-/// Convenience re-export so callers can `use crate::db::snapshots::*;` without
-/// importing from the repository module directly.
-pub use crate::contracts::SnapshotSummary as Snapshot;
-
 /// Captures a snapshot of the document before an AI tailoring or rewrite pass.
 ///
 /// If `reason` is empty, defaults to `"pre-ai snapshot"`.
