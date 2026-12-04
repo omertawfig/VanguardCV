@@ -1,5 +1,95 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::*;
 use crate::platform::{FileDialogFilter, SaveFileRequest};
+
+fn payload_preview_fingerprint(doc: &CvDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    doc.id.hash(&mut hasher);
+
+    let pii = &doc.pii_header;
+    pii.full_name.hash(&mut hasher);
+    pii.headline_job_title.hash(&mut hasher);
+    pii.email.hash(&mut hasher);
+    pii.phone.hash(&mut hasher);
+    pii.location.hash(&mut hasher);
+    pii.social_links.len().hash(&mut hasher);
+    for link in &pii.social_links {
+        link.id.hash(&mut hasher);
+        link.platform.hash(&mut hasher);
+        link.display_text.hash(&mut hasher);
+        link.url.hash(&mut hasher);
+        link.enabled.hash(&mut hasher);
+    }
+    pii.custom_fields.len().hash(&mut hasher);
+    for field in &pii.custom_fields {
+        field.id.hash(&mut hasher);
+        field.label.hash(&mut hasher);
+        field.value.hash(&mut hasher);
+        field.enabled.hash(&mut hasher);
+    }
+
+    doc.body.language.hash(&mut hasher);
+    doc.body.sections.len().hash(&mut hasher);
+    for sec in &doc.body.sections {
+        sec.id.hash(&mut hasher);
+        sec.origin_item_id.hash(&mut hasher);
+        sec.title.hash(&mut hasher);
+        sec.enabled.hash(&mut hasher);
+        match &sec.kind {
+            SectionKind::Summary { text } => {
+                0u8.hash(&mut hasher);
+                text.hash(&mut hasher);
+            }
+            SectionKind::TimelineEntries { entries } => {
+                1u8.hash(&mut hasher);
+                entries.len().hash(&mut hasher);
+                for entry in entries {
+                    entry.id.hash(&mut hasher);
+                    entry.origin_item_id.hash(&mut hasher);
+                    entry.enabled.hash(&mut hasher);
+                    entry.primary_heading.hash(&mut hasher);
+                    entry.secondary_heading.hash(&mut hasher);
+                    entry.start_date.hash(&mut hasher);
+                    entry.end_date.hash(&mut hasher);
+                    entry.is_current.hash(&mut hasher);
+                    entry.tags.hash(&mut hasher);
+                    entry.bullets.len().hash(&mut hasher);
+                    for bullet in &entry.bullets {
+                        bullet.id.hash(&mut hasher);
+                        bullet.origin_item_id.hash(&mut hasher);
+                        bullet.enabled.hash(&mut hasher);
+                        bullet.text.hash(&mut hasher);
+                    }
+                }
+            }
+            SectionKind::CategorizedInlineList { categories } => {
+                2u8.hash(&mut hasher);
+                categories.len().hash(&mut hasher);
+                for cat in categories {
+                    cat.id.hash(&mut hasher);
+                    cat.origin_item_id.hash(&mut hasher);
+                    cat.enabled.hash(&mut hasher);
+                    cat.category_label.hash(&mut hasher);
+                    cat.separator.hash(&mut hasher);
+                    cat.items.hash(&mut hasher);
+                }
+            }
+            SectionKind::SimpleBulletList { items } => {
+                3u8.hash(&mut hasher);
+                items.len().hash(&mut hasher);
+                for bullet in items {
+                    bullet.id.hash(&mut hasher);
+                    bullet.origin_item_id.hash(&mut hasher);
+                    bullet.enabled.hash(&mut hasher);
+                    bullet.text.hash(&mut hasher);
+                }
+            }
+        }
+    }
+
+    hasher.finish()
+}
 
 impl WorkspaceView {
     // -----------------------------------------------------------------------
@@ -31,9 +121,7 @@ impl WorkspaceView {
         self.chatgpt_auth = self.services.ai.auth_status();
         if !self.services.ai.is_configured() {
             self.navigate_to(WorkspaceViewPage::Settings, cx);
-            self.notify(
-                "Connect ChatGPT or Google Gemini API in Settings to run Page Compressor.",
-            );
+            self.notify("Connect ChatGPT or Google Gemini API in Settings to run Page Compressor.");
             return;
         }
         if self.current_view != WorkspaceViewPage::Editor {
@@ -426,7 +514,9 @@ impl WorkspaceView {
                     let target_id = ui_prop.target_item_id;
                     let list = self.proposals.entry(doc_id).or_default();
                     if let Some(editing_id) = self.editing_proposal_id.as_deref()
-                        && list.iter().any(|e| e.target_item_id == target_id && e.id == editing_id)
+                        && list
+                            .iter()
+                            .any(|e| e.target_item_id == target_id && e.id == editing_id)
                     {
                         self.editing_proposal_id = None;
                     }
@@ -554,9 +644,11 @@ impl WorkspaceView {
         if !prop.is_text_editable() {
             return;
         }
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_proposal_id = Some(prop.id.clone());
         let initial_text = prop.proposed;
         self.proposal_edit_input.update(cx, |input, cx| {
+            input.set_rtl(is_rtl);
             input.set_value(initial_text);
             cx.notify();
         });
@@ -847,11 +939,22 @@ impl WorkspaceView {
         let Some(doc) = self.active_document() else {
             return ("{}".to_string(), 0);
         };
+        let fingerprint = payload_preview_fingerprint(doc);
+        if let Some(cached) = self.payload_preview_cache.borrow().as_ref()
+            && cached.fingerprint == fingerprint
+        {
+            return (cached.pretty_json.clone(), cached.redaction_count);
+        }
         match self.services.privacy.scrub(&doc.body, &doc.pii_header) {
             Ok(payload) => {
                 let pretty = serde_json::from_str::<serde_json::Value>(&payload.json)
                     .and_then(|v| serde_json::to_string_pretty(&v))
                     .unwrap_or(payload.json);
+                *self.payload_preview_cache.borrow_mut() = Some(CachedPayloadPreview {
+                    fingerprint,
+                    pretty_json: pretty.clone(),
+                    redaction_count: payload.redaction_count,
+                });
                 (pretty, payload.redaction_count)
             }
             Err(err) => (format!("{{\"error\": \"{err}\"}}"), 0),
@@ -871,6 +974,7 @@ impl WorkspaceView {
     }
 
     pub fn execute_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
         match self.export_format {
             ExportFormat::Pdf => self.execute_export_pdf(window, cx),
             ExportFormat::Docx => self.execute_export_docx(window, cx),
@@ -1050,5 +1154,39 @@ impl WorkspaceView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod payload_cache_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn payload_fingerprint_is_invariant_under_contact_order_and_invalidates_on_content_edits() {
+        let mut doc = CvDocument::new_root("Privacy Cache Test");
+        doc.pii_header = PiiContactHeader::starter_for_language(CvLanguage::English);
+        doc.body = SanitizedCvBody::starter_for_language(CvLanguage::English);
+
+        let initial_fp = payload_preview_fingerprint(&doc);
+
+        // Reordering contact fields during drag-and-drop does not affect AI payload scrubbing
+        // and must preserve the memoization fingerprint.
+        doc.pii_header.contact_field_order = vec![
+            ContactFieldKey::Location,
+            ContactFieldKey::Phone,
+            ContactFieldKey::Email,
+        ];
+        assert_eq!(payload_preview_fingerprint(&doc), initial_fp);
+
+        // Editing local PII or CV body text must immediately invalidate the fingerprint.
+        doc.pii_header.email = Some("updated@vanguard.local".to_string());
+        let after_pii_fp = payload_preview_fingerprint(&doc);
+        assert_ne!(after_pii_fp, initial_fp);
+
+        if let SectionKind::Summary { text } = &mut doc.body.sections[0].kind {
+            text.push_str(" Additional experience.");
+        }
+        let after_body_fp = payload_preview_fingerprint(&doc);
+        assert_ne!(after_body_fp, after_pii_fp);
     }
 }

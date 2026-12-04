@@ -2,18 +2,21 @@
 //!
 //! Workflow:
 //! 1. Extract formatted lines from `.docx` (`word/document.xml` + `styles.xml`)
-//!    or `.pdf` (`pdf-extract` with Typst/bullet stitching & line-wrap rejoining).
+//!    or `.pdf` (`pdf-extract` with Arabic PDF normalization, Typst/bullet stitching
+//!    & line-wrap rejoining).
 //! 2. Run the default classifier (`classifier::classify_lines`), automatically
-//!    recognizing VanguardCV's own Classic Serif output and common CV formats
-//!    while strictly skipping the top Personal Information header.
+//!    recognizing VanguardCV's own Classic Serif (English & Arabic) output and
+//!    common CV formats while strictly skipping the top Personal Information header.
 //! 3. Present the resulting [`ImportDraft`] in the interactive Verification UI
 //!    so the user can designate any line as a Section start (with layout type),
-//!    Entry, Role/Subheading, Point, or Skip, merge split lines, and inspect the
-//!    live parsed structure before completing the import.
+//!    Entry, Role/Subheading, Point, or Skip, choose/override the CV language
+//!    template, merge split lines, and inspect the live parsed structure before
+//!    completing the import.
 //! 4. Build a brand-new Master [`CvDocument`] with `parent_id: None` and a
 //!    guaranteed-empty [`PiiContactHeader::default()`] (personal info is never
 //!    parsed and must be entered manually in the app).
 
+pub mod arabic;
 pub mod classifier;
 pub mod docx;
 pub mod pdf;
@@ -22,7 +25,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::contracts::{CvDocument, PiiContactHeader, SanitizedCvBody, SectionKind};
+use crate::contracts::{CvDocument, CvLanguage, PiiContactHeader, SanitizedCvBody, SectionKind};
 
 /// Supported source file formats for Master CV import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,8 +109,7 @@ impl ExtractedLine {
         is_table_row: bool,
     ) -> Self {
         let letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).collect();
-        let is_all_caps =
-            letters.len() >= 3 && letters.iter().all(|c| c.is_uppercase());
+        let is_all_caps = letters.len() >= 3 && letters.iter().all(|c| c.is_uppercase());
         Self {
             text,
             is_bold,
@@ -151,6 +153,8 @@ pub struct ImportDraft {
     pub suggested_title: String,
     pub source_format: ImportSourceFormat,
     pub detected_vanguard_format: bool,
+    pub detected_language: CvLanguage,
+    pub target_language: CvLanguage,
     pub warnings: Vec<String>,
     pub lines: Vec<ImportLine>,
     cached_body: SanitizedCvBody,
@@ -189,8 +193,8 @@ impl ImportDraft {
             );
         }
 
-        let bytes = std::fs::read(path)
-            .with_context(|| format!("Could not read {}", path.display()))?;
+        let bytes =
+            std::fs::read(path).with_context(|| format!("Could not read {}", path.display()))?;
         let file_name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -210,12 +214,17 @@ impl ImportDraft {
         warnings: Vec<String>,
         lines: Vec<ImportLine>,
     ) -> Self {
-        let (cached_body, cached_stats) = compute_body_and_stats(&lines);
+        let detected_language =
+            arabic::detect_language_from_texts(lines.iter().map(|l| l.text.as_str()));
+        let target_language = detected_language;
+        let (cached_body, cached_stats) = compute_body_and_stats(&lines, target_language);
         Self {
             source_file_name: file_name.to_string(),
             suggested_title: suggest_title_from_filename(file_name),
             source_format,
             detected_vanguard_format,
+            detected_language,
+            target_language,
             warnings,
             lines,
             cached_body,
@@ -224,9 +233,17 @@ impl ImportDraft {
     }
 
     fn refresh_cache(&mut self) {
-        let (body, stats) = compute_body_and_stats(&self.lines);
+        let (body, stats) = compute_body_and_stats(&self.lines, self.target_language);
         self.cached_body = body;
         self.cached_stats = stats;
+    }
+
+    /// Overrides the target CV language & template (`English` LTR vs `Arabic` RTL).
+    pub fn set_target_language(&mut self, language: CvLanguage) {
+        if self.target_language != language {
+            self.target_language = language;
+            self.refresh_cache();
+        }
     }
 
     /// Parses raw `.docx` bytes into an interactive [`ImportDraft`].
@@ -272,7 +289,8 @@ impl ImportDraft {
                 if let ImportLineRole::Section { kind } = self.lines[index].role {
                     ImportLineRole::Section { kind }
                 } else {
-                    let inferred = classifier::infer_section_kind_for_title(&self.lines[index].text);
+                    let inferred =
+                        classifier::infer_section_kind_for_title(&self.lines[index].text);
                     ImportLineRole::Section { kind: inferred }
                 }
             }
@@ -303,7 +321,7 @@ impl ImportDraft {
                                 prev_was_entry = true;
                                 ImportLineRole::Entry
                             } else if prev_was_entry
-                                && line.text.len() <= 90
+                                && line.text.chars().count() <= 90
                                 && !line.text.ends_with('.')
                             {
                                 prev_was_entry = false;
@@ -382,6 +400,7 @@ impl ImportDraft {
             line.role = line.auto_role;
             line.user_modified = false;
         }
+        self.target_language = self.detected_language;
         self.refresh_cache();
     }
 
@@ -423,8 +442,11 @@ impl ImportDraft {
     }
 }
 
-fn compute_body_and_stats(lines: &[ImportLine]) -> (SanitizedCvBody, ImportStats) {
-    let body = classifier::build_body_from_lines(lines);
+fn compute_body_and_stats(
+    lines: &[ImportLine],
+    language: CvLanguage,
+) -> (SanitizedCvBody, ImportStats) {
+    let body = classifier::build_body_from_lines(lines, language);
     let mut entries = 0usize;
     let mut points = 0usize;
     for sec in &body.sections {
@@ -484,10 +506,12 @@ fn suggest_title_from_filename(file_name: &str) -> String {
     }
 }
 
-/// Normalizes ligatures, non-breaking spaces, zero-width characters, and runs of spaces
-/// while preserving intentional multi-space column gaps (`"   "`).
+/// Normalizes Arabic presentation forms, bidi controls, Latin ligatures,
+/// non-breaking spaces, zero-width characters, and runs of spaces while
+/// preserving intentional multi-space column gaps (`"   "`).
 pub(crate) fn normalize_line_text(input: &str) -> String {
-    let replaced = input
+    let pre = arabic::normalize_presentation_forms(&arabic::strip_bidi_controls(input));
+    let replaced = pre
         .replace('\u{00A0}', " ")
         .replace(['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}'], "")
         .replace('\u{FB00}', "ff")
@@ -525,7 +549,9 @@ pub(crate) fn normalize_line_text(input: &str) -> String {
 /// Strips a leading bullet marker (`•`, `-`, `*`, `▪`, `◦`, `‣`, `●`, `▸`) if present.
 pub(crate) fn strip_leading_bullet_marker(text: &str) -> (String, bool) {
     let trimmed = text.trim_start();
-    let bullet_chars = ['•', '·', '▪', '▫', '◦', '‣', '●', '○', '▸', '▹', '–', '—', '-', '*'];
+    let bullet_chars = [
+        '•', '·', '▪', '▫', '◦', '‣', '●', '○', '▸', '▹', '–', '—', '-', '*',
+    ];
     if let Some(first) = trimmed.chars().next()
         && bullet_chars.contains(&first)
     {
@@ -544,9 +570,12 @@ mod tests {
     use std::io::Write;
 
     use super::*;
-    use crate::contracts::{CvRepository, PdfCompiler};
+    use crate::contracts::{
+        BulletItem, CvRepository, CvSection, PdfCompiler, SkillCategoryItem, TimelineEntry,
+    };
     use crate::db::repository::SqliteRepository;
     use crate::db::seed;
+    use crate::pdf::docx_exporter;
     use crate::pdf::typst_compiler::TypstCompiler;
 
     fn build_test_docx(document_xml: &str) -> Vec<u8> {
@@ -560,6 +589,119 @@ mod tests {
             writer.finish().unwrap();
         }
         cursor.into_inner()
+    }
+
+    fn mk_section(title: &str, kind: SectionKind) -> CvSection {
+        CvSection {
+            id: uuid::Uuid::new_v4(),
+            origin_item_id: None,
+            title: title.to_string(),
+            enabled: true,
+            kind,
+        }
+    }
+
+    fn mk_category(label: &str, items: &[&str]) -> SkillCategoryItem {
+        SkillCategoryItem {
+            id: uuid::Uuid::new_v4(),
+            origin_item_id: None,
+            enabled: true,
+            category_label: label.to_string(),
+            separator: " - ".to_string(),
+            items: items.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    fn sample_arabic_cv_document() -> (PiiContactHeader, SanitizedCvBody) {
+        let header = PiiContactHeader {
+            full_name: "أحمد المنصور".into(),
+            headline_job_title: Some("مهندس برمجيات أول".into()),
+            email: Some("ahmed.mansour@example.com".into()),
+            phone: Some("+966 55 123 4567".into()),
+            location: Some("الرياض، المملكة العربية السعودية".into()),
+            ..PiiContactHeader::default()
+        };
+        let body = SanitizedCvBody {
+            language: CvLanguage::Arabic,
+            sections: vec![
+                mk_section(
+                    "الملخص المهني",
+                    SectionKind::Summary {
+                        text: "مهندس برمجيات بخبرة تتجاوز سبع سنوات في بناء الأنظمة الموزعة والخدمات السحابية بلغة Rust."
+                            .into(),
+                    },
+                ),
+                mk_section(
+                    "الخبرات المهنية",
+                    SectionKind::TimelineEntries {
+                        entries: vec![
+                            TimelineEntry {
+                                id: uuid::Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "شركة السحابة الآمنة".into(),
+                                secondary_heading: Some("مهندس برمجيات أول".into()),
+                                start_date: "أبريل 2022".into(),
+                                end_date: None,
+                                is_current: true,
+                                bullets: vec![
+                                    BulletItem::new("قيادة تصميم بوابة API عالية الأداء باستخدام Rust وPostgreSQL."),
+                                    BulletItem::new("خفض زمن الاستجابة بنسبة 40% عبر تحسين الاستعلامات والتخزين المؤقت."),
+                                ],
+                                tags: Vec::new(),
+                            },
+                            TimelineEntry {
+                                id: uuid::Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "تقنية المستقبل".into(),
+                                secondary_heading: Some("مطور أنظمة خلفية".into()),
+                                start_date: "يناير 2019".into(),
+                                end_date: Some("مارس 2022".into()),
+                                is_current: false,
+                                bullets: vec![BulletItem::new(
+                                    "تطوير خدمات مصغرة قابلة للتوسع مع اختبارات تكامل شاملة.",
+                                )],
+                                tags: Vec::new(),
+                            },
+                        ],
+                    },
+                ),
+                mk_section(
+                    "التعليم",
+                    SectionKind::TimelineEntries {
+                        entries: vec![TimelineEntry {
+                            id: uuid::Uuid::new_v4(),
+                            origin_item_id: None,
+                            enabled: true,
+                            primary_heading: "جامعة الملك سعود".into(),
+                            secondary_heading: Some("بكالوريوس علوم الحاسب".into()),
+                            start_date: "سبتمبر 2014".into(),
+                            end_date: Some("يونيو 2018".into()),
+                            is_current: false,
+                            bullets: vec![BulletItem::new("التخرج بمرتبة الشرف الأولى.")],
+                            tags: Vec::new(),
+                        }],
+                    },
+                ),
+                mk_section(
+                    "المهارات التقنية",
+                    SectionKind::CategorizedInlineList {
+                        categories: vec![
+                            mk_category("لغات البرمجة", &["Rust", "Python", "SQL"]),
+                            mk_category("البنية السحابية", &["AWS", "Docker", "Kubernetes"]),
+                        ],
+                    },
+                ),
+                mk_section(
+                    "الشهادات",
+                    SectionKind::SimpleBulletList {
+                        items: vec![BulletItem::new("شهادة AWS Solutions Architect Professional")],
+                    },
+                ),
+            ],
+        };
+        (header, body)
     }
 
     #[test]
@@ -594,6 +736,7 @@ mod tests {
             .expect("docx parse should succeed");
 
         assert_eq!(draft.suggested_title, "Jordan Security CV");
+        assert_eq!(draft.detected_language, CvLanguage::English);
         assert!(draft.detected_vanguard_format);
 
         // Top 2 lines (Name + Contact bar) must be skipped as PII header.
@@ -605,6 +748,7 @@ mod tests {
         let doc = draft.build_master_document("Imported Master");
         assert!(doc.is_root());
         assert!(doc.pii_header.is_empty(), "PII header must NEVER be parsed");
+        assert_eq!(doc.body.language, CvLanguage::English);
         assert_eq!(doc.body.sections.len(), 4);
 
         // 1. Summary
@@ -648,6 +792,190 @@ mod tests {
                 assert!(items[0].text.contains("OSCP"));
             }
             other => panic!("expected SimpleBulletList, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_arabic_docx_skips_pii_header_and_detects_arabic_language() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/><w:szCs w:val="36"/><w:rtl/></w:rPr><w:t>أحمد المنصور</w:t></w:r></w:p>
+    <w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>ahmed@example.com | +966 55 123 4567 | الرياض</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/></w:rPr><w:t>الملخص المهني</w:t></w:r></w:p>
+    <w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>مهندس برمجيات متخصص في بناء الأنظمة السحابية الآمنة.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/></w:rPr><w:t>الخبرات المهنية</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:rPr><w:bCs/></w:rPr><w:t>شركة السحابة الآمنة</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:rPr><w:bCs/></w:rPr><w:t>أبريل ٢٠٢٢ - (حالياً)</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p><w:r><w:rPr><w:bCs/></w:rPr><w:t>مهندس برمجيات أول</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>تصميم وتطوير خدمات خلفية بلغة Rust.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/></w:rPr><w:t>المهارات التقنية</w:t></w:r></w:p>
+    <w:p><w:r><w:t>• اللغات: Rust، Python، Go</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:bidi/></w:pPr><w:r><w:rPr><w:bCs/></w:rPr><w:t>الشهادات</w:t></w:r></w:p>
+    <w:p><w:r><w:t>• شهادة AWS Solutions Architect</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#;
+
+        let bytes = build_test_docx(xml);
+        let draft = ImportDraft::from_docx_bytes("السيرة_الذاتية.docx", &bytes)
+            .expect("Arabic docx parse should succeed");
+
+        assert_eq!(draft.detected_language, CvLanguage::Arabic);
+        assert_eq!(draft.target_language, CvLanguage::Arabic);
+        assert!(draft.detected_vanguard_format);
+
+        // Name + contact bar must be skipped as PII header.
+        assert_eq!(draft.lines[0].role, ImportLineRole::Skip);
+        assert!(draft.lines[0].is_likely_pii_header);
+        assert_eq!(draft.lines[1].role, ImportLineRole::Skip);
+        assert!(draft.lines[1].is_likely_pii_header);
+
+        let doc = draft.build_master_document("السيرة الرئيسية");
+        assert!(doc.pii_header.is_empty());
+        assert_eq!(doc.body.language, CvLanguage::Arabic);
+        assert_eq!(doc.body.sections.len(), 4);
+
+        match &doc.body.sections[1].kind {
+            SectionKind::TimelineEntries { entries } => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].primary_heading, "شركة السحابة الآمنة");
+                assert_eq!(
+                    entries[0].secondary_heading.as_deref(),
+                    Some("مهندس برمجيات أول")
+                );
+                assert!(entries[0].is_current);
+                assert_eq!(entries[0].bullets.len(), 1);
+            }
+            other => panic!("expected TimelineEntries, got {other:?}"),
+        }
+
+        match &doc.body.sections[2].kind {
+            SectionKind::CategorizedInlineList { categories } => {
+                assert_eq!(categories.len(), 1);
+                assert_eq!(categories[0].category_label, "اللغات");
+                assert_eq!(categories[0].items, vec!["Rust", "Python", "Go"]);
+            }
+            other => panic!("expected CategorizedInlineList, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn roundtrips_vanguardcv_exported_arabic_docx_and_excludes_pii() {
+        let (header, body) = sample_arabic_cv_document();
+        let docx_bytes = docx_exporter::compile_to_docx(&header, &body)
+            .expect("Arabic DOCX export should succeed");
+
+        let draft = ImportDraft::from_docx_bytes("Arabic_Export.docx", &docx_bytes)
+            .expect("Arabic DOCX import should succeed");
+
+        assert_eq!(draft.detected_language, CvLanguage::Arabic);
+        assert!(draft.detected_vanguard_format);
+
+        let imported = draft.build_master_document("السيرة المستوردة");
+        assert!(imported.pii_header.is_empty());
+        assert_eq!(imported.body.language, CvLanguage::Arabic);
+
+        let body_json = serde_json::to_string(&imported.body).unwrap();
+        assert!(
+            !body_json.contains("أحمد المنصور")
+                && !body_json.contains("ahmed.mansour@example.com")
+                && !body_json.contains("123 4567"),
+            "Arabic PII header leaked into imported body: {body_json}"
+        );
+
+        assert_eq!(
+            imported.body.sections.len(),
+            5,
+            "Expected 5 Arabic sections, got {:?}",
+            imported
+                .body
+                .sections
+                .iter()
+                .map(|s| (&s.title, s.kind_name()))
+                .collect::<Vec<_>>()
+        );
+
+        match &imported.body.sections[1].kind {
+            SectionKind::TimelineEntries { entries } => {
+                assert_eq!(
+                    entries.len(),
+                    2,
+                    "Expected 2 Arabic experience entries, got {entries:?}"
+                );
+                assert_eq!(entries[0].primary_heading, "شركة السحابة الآمنة");
+                assert_eq!(
+                    entries[0].secondary_heading.as_deref(),
+                    Some("مهندس برمجيات أول")
+                );
+                assert!(entries[0].is_current);
+                assert_eq!(entries[0].bullets.len(), 2);
+                assert_eq!(entries[1].primary_heading, "تقنية المستقبل");
+                assert_eq!(entries[1].bullets.len(), 1);
+            }
+            other => panic!("expected TimelineEntries, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn roundtrips_vanguardcv_exported_arabic_pdf_and_excludes_pii() {
+        let (header, body) = sample_arabic_cv_document();
+        let compiler = TypstCompiler::new().unwrap();
+        let pdf_bytes = compiler
+            .compile_to_pdf(&header, &body)
+            .expect("Arabic Typst PDF compilation should succeed");
+
+        let draft = ImportDraft::from_pdf_bytes("Arabic_Export.pdf", &pdf_bytes)
+            .expect("Arabic PDF import should succeed");
+
+        assert_eq!(draft.detected_language, CvLanguage::Arabic);
+        let imported = draft.build_master_document("السيرة من PDF");
+        assert!(imported.pii_header.is_empty());
+        assert_eq!(imported.body.language, CvLanguage::Arabic);
+
+        let body_json = serde_json::to_string(&imported.body).unwrap();
+        assert!(
+            !body_json.contains("أحمد المنصور")
+                && !body_json.contains("ahmed.mansour@example.com")
+                && !body_json.contains("123 4567"),
+            "Arabic PDF PII header leaked into imported body: {body_json}"
+        );
+
+        assert_eq!(
+            imported.body.sections.len(),
+            5,
+            "Expected 5 Arabic sections from PDF, got {:?}\nRaw lines: {:#?}",
+            imported
+                .body
+                .sections
+                .iter()
+                .map(|s| (&s.title, s.kind_name()))
+                .collect::<Vec<_>>(),
+            draft
+                .lines
+                .iter()
+                .map(|l| (&l.text, l.role))
+                .collect::<Vec<_>>()
+        );
+
+        match &imported.body.sections[1].kind {
+            SectionKind::TimelineEntries { entries } => {
+                assert_eq!(
+                    entries.len(),
+                    2,
+                    "Expected 2 Arabic experience entries from PDF, got {entries:?}"
+                );
+                assert!(
+                    entries[0].is_current,
+                    "First Arabic entry should be current: {:?}",
+                    entries[0]
+                );
+                assert_eq!(entries[0].bullets.len(), 2);
+            }
+            other => panic!("expected TimelineEntries, got {other:?}"),
         }
     }
 
@@ -753,9 +1081,19 @@ mod tests {
         // 1. PROFESSIONAL EXPERIENCE (3 entries with roles, dates, bullets)
         match &imported.body.sections[0].kind {
             SectionKind::TimelineEntries { entries } => {
-                assert_eq!(entries.len(), 3, "Expected 3 experience entries, got {entries:?}");
-                assert_eq!(entries[0].primary_heading, "Independent Bug Bounty Research");
-                assert_eq!(entries[0].secondary_heading.as_deref(), Some("Security Researcher"));
+                assert_eq!(
+                    entries.len(),
+                    3,
+                    "Expected 3 experience entries, got {entries:?}"
+                );
+                assert_eq!(
+                    entries[0].primary_heading,
+                    "Independent Bug Bounty Research"
+                );
+                assert_eq!(
+                    entries[0].secondary_heading.as_deref(),
+                    Some("Security Researcher")
+                );
                 assert!(entries[0].is_current);
                 assert_eq!(entries[0].bullets.len(), 3);
                 assert_eq!(entries[1].primary_heading, "CrowdStrike");
@@ -770,7 +1108,11 @@ mod tests {
         match &imported.body.sections[1].kind {
             SectionKind::TimelineEntries { entries } => {
                 assert_eq!(entries.len(), 1);
-                assert!(entries[0].primary_heading.contains("University of Applied Sciences"));
+                assert!(
+                    entries[0]
+                        .primary_heading
+                        .contains("University of Applied Sciences")
+                );
                 assert_eq!(entries[0].bullets.len(), 2);
             }
             other => panic!("expected TimelineEntries for education, got {other:?}"),
@@ -779,7 +1121,11 @@ mod tests {
         // 3. SKILLS AND OTHERS (3 categorized inline groups)
         match &imported.body.sections[2].kind {
             SectionKind::CategorizedInlineList { categories } => {
-                assert_eq!(categories.len(), 3, "Expected 3 skill categories, got {categories:?}");
+                assert_eq!(
+                    categories.len(),
+                    3,
+                    "Expected 3 skill categories, got {categories:?}"
+                );
                 assert_eq!(categories[0].category_label, "Soft skills");
                 assert_eq!(categories[1].category_label, "Technical skills");
                 assert_eq!(categories[2].category_label, "Languages");

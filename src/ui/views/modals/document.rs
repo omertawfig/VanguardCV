@@ -1,14 +1,15 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::contracts::{AiProviderKind, CvDocument, DocumentId};
+use crate::contracts::{AiProviderKind, CvDocument, CvLanguage, DocumentId};
 use crate::db::lineage_diff::{ChangeKind, DiffSpanKind};
+use crate::pdf::exporter;
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, el_id, render_button, render_empty_state, render_icon,
-    render_input_box, render_multiline_input_box, render_selectable_pill,
+    ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
+    render_empty_state, render_icon, render_input_box, render_multiline_input_box,
+    render_segmented_switch, render_selectable_pill,
 };
 use crate::ui::theme::{RADIUS_MD, Theme};
-use crate::pdf::exporter;
 use crate::ui::workspace::{ExportFormat, WorkspaceView};
 
 use super::modal_frame;
@@ -33,10 +34,49 @@ pub(super) fn render_new_master_modal(
                         .text_color(theme.secondary)
                         .child("Master CV name"),
                 )
-                .child(
-                    render_input_box(workspace.master_title_input.clone(), 36.0, theme, cx),
-                ),
+                .child(render_input_box(
+                    workspace.master_title_input.clone(),
+                    36.0,
+                    theme,
+                    cx,
+                )),
         )
+        .child({
+            let selected_lang = workspace.new_master_language;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.secondary)
+                        .child("Language & template"),
+                )
+                .child(render_segmented_switch(
+                    [
+                        SegmentedOption::new(
+                            "new-master-lang-en",
+                            "English · Classic Serif",
+                            CvLanguage::English,
+                        ),
+                        SegmentedOption::new(
+                            "new-master-lang-ar",
+                            "العربية · Classic RTL",
+                            CvLanguage::Arabic,
+                        ),
+                    ],
+                    selected_lang,
+                    SegmentedSize::LargeEqual,
+                    theme,
+                    cx,
+                    |this, lang, _, cx| {
+                        this.set_new_master_language(lang, cx);
+                        cx.notify();
+                    },
+                ))
+        })
         .child(
             div()
                 .w_full()
@@ -47,7 +87,11 @@ pub(super) fn render_new_master_modal(
                 .p(px(12.0))
                 .rounded(px(6.0))
                 .bg(theme.input)
-                .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(IconName::Shield, 16.0, theme.accent)))
+                .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
+                    IconName::Shield,
+                    16.0,
+                    theme.accent,
+                )))
                 .child(
                     div()
                         .flex_1()
@@ -101,7 +145,6 @@ pub(super) fn render_new_master_modal(
         body,
     )
 }
-
 
 pub(super) fn render_new_variation_modal(
     workspace: &WorkspaceView,
@@ -212,9 +255,12 @@ pub(super) fn render_new_variation_modal(
                                 .text_color(theme.secondary)
                                 .child("Company"),
                         )
-                        .child(
-                            render_input_box(workspace.variation_company_input.clone(), 34.0, theme, cx),
-                        ),
+                        .child(render_input_box(
+                            workspace.variation_company_input.clone(),
+                            34.0,
+                            theme,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
@@ -230,9 +276,12 @@ pub(super) fn render_new_variation_modal(
                                 .text_color(theme.secondary)
                                 .child("Target role"),
                         )
-                        .child(
-                            render_input_box(workspace.variation_role_input.clone(), 34.0, theme, cx),
-                        ),
+                        .child(render_input_box(
+                            workspace.variation_role_input.clone(),
+                            34.0,
+                            theme,
+                            cx,
+                        )),
                 ),
         )
         // Job description
@@ -248,9 +297,12 @@ pub(super) fn render_new_variation_modal(
                         .text_color(theme.secondary)
                         .child("Job description"),
                 )
-                .child(
-                    render_multiline_input_box(workspace.variation_jd_input.clone(), 120.0, theme, cx),
-                ),
+                .child(render_multiline_input_box(
+                    workspace.variation_jd_input.clone(),
+                    120.0,
+                    theme,
+                    cx,
+                )),
         )
         // Skills checkboxes
         .child(
@@ -283,23 +335,23 @@ pub(super) fn render_new_variation_modal(
                             .flex_wrap()
                             .gap(px(8.0))
                             .children(skills.iter().map(|skill| {
-                            let skill_id = skill.id.clone();
-                            let is_selected = workspace.variation_skills.contains(&skill.id);
-                            render_selectable_pill(
-                                format!("wizard-skill-{}", skill.id),
-                                skill.name.clone(),
-                                Some(if is_selected {
-                                    IconName::Check
-                                } else {
-                                    IconName::Sparkles
-                                }),
-                                is_selected,
-                                theme,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.toggle_variation_skill(&skill_id);
-                                    cx.notify();
-                                }),
-                            )
+                                let skill_id = skill.id.clone();
+                                let is_selected = workspace.variation_skills.contains(&skill.id);
+                                render_selectable_pill(
+                                    format!("wizard-skill-{}", skill.id),
+                                    skill.name.clone(),
+                                    Some(if is_selected {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Sparkles
+                                    }),
+                                    is_selected,
+                                    theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.toggle_variation_skill(&skill_id);
+                                        cx.notify();
+                                    }),
+                                )
                             })),
                     )
                 }),
@@ -355,7 +407,7 @@ pub(super) fn render_new_variation_modal(
                                             .text_size(px(11.0))
                                             .text_color(theme.muted)
                                             .child(if models_loading && available_models.is_empty() {
-                                                "Loading available modelsâ€¦".to_string()
+                                                "Loading available models…".to_string()
                                             } else {
                                                 selected_model.clone()
                                             }),
@@ -420,28 +472,28 @@ pub(super) fn render_new_variation_modal(
                                                     theme.border_control
                                                 })
                                                 .hover(|s| s.border_color(theme.accent))
-                                        .text_size(px(12.0))
-                                        .font_weight(if is_selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(if is_selected {
-                                            theme.accent_text
-                                        } else {
-                                            theme.secondary
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_model(&model_id, false, cx);
-                                            cx.notify();
-                                        }))
-                                        .when(is_selected, |pill| {
-                                            pill.child(render_icon(
-                                                IconName::Check,
-                                                11.0,
-                                                theme.accent,
-                                            ))
-                                        })
+                                                .text_size(px(12.0))
+                                                .font_weight(if is_selected {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(if is_selected {
+                                                    theme.accent_text
+                                                } else {
+                                                    theme.secondary
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.select_model(&model_id, false, cx);
+                                                    cx.notify();
+                                                }))
+                                                .when(is_selected, |pill| {
+                                                    pill.child(render_icon(
+                                                        IconName::Check,
+                                                        11.0,
+                                                        theme.accent,
+                                                    ))
+                                                })
                                                 .child(model.display_name.clone())
                                         })),
                                 )
@@ -451,7 +503,7 @@ pub(super) fn render_new_variation_modal(
                                             .text_size(px(11.0))
                                             .text_color(theme.muted)
                                             .child(format!(
-                                                "Showing {model_count} models â€” scroll box to view all"
+                                                "Showing {model_count} models — scroll box to view all"
                                             )),
                                     )
                                 }),
@@ -496,7 +548,7 @@ pub(super) fn render_new_variation_modal(
                                 "Branches an independent variation and streams zero-trust proposals from {provider_name} ({active_model_label}) using your selected skills."
                             )
                         } else {
-                            "No AI provider is configured yet â€” this will branch a manual copy. Connect ChatGPT or Google Gemini API in Settings anytime to run AI tailoring.".to_string()
+                            "No AI provider is configured yet — this will branch a manual copy. Connect ChatGPT or Google Gemini API in Settings anytime to run AI tailoring.".to_string()
                         }),
                 ),
         )
@@ -552,7 +604,6 @@ pub(super) fn render_new_variation_modal(
         body,
     )
 }
-
 
 pub(super) fn render_compare_modal(
     workspace: &WorkspaceView,
@@ -763,7 +814,6 @@ pub(super) fn render_compare_modal(
         body,
     )
 }
-
 
 pub(super) fn render_export_modal(
     workspace: &WorkspaceView,
@@ -1038,7 +1088,11 @@ pub(super) fn render_promote_modal(
                 .p(px(14.0))
                 .rounded(px(6.0))
                 .bg(theme.input)
-                .child(div().flex_shrink_0().child(render_icon(IconName::Shield, 20.0, theme.accent)))
+                .child(div().flex_shrink_0().child(render_icon(
+                    IconName::Shield,
+                    20.0,
+                    theme.accent,
+                )))
                 .child(
                     div()
                         .flex_1()
@@ -1139,7 +1193,6 @@ pub(super) fn render_promote_modal(
     )
 }
 
-
 pub(super) fn render_rename_modal(
     workspace: &WorkspaceView,
     theme: &Theme,
@@ -1161,9 +1214,12 @@ pub(super) fn render_rename_modal(
                         .text_color(theme.secondary)
                         .child("CV name"),
                 )
-                .child(
-                    render_input_box(workspace.rename_title_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_input_box(
+                    workspace.rename_title_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
@@ -1308,30 +1364,27 @@ pub(super) fn render_confirm_delete_cv_modal(
                                 .text_color(theme.text)
                                 .child(doc.title.clone()),
                         )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.secondary)
-                                .child(if is_variation {
-                                    "Tailored variation".to_string()
-                                } else {
-                                    format!(
-                                        "Master CV Â· {} {} Â· {} {}",
-                                        doc.body.sections.len(),
-                                        if doc.body.sections.len() == 1 {
-                                            "section"
-                                        } else {
-                                            "sections"
-                                        },
-                                        child_count,
-                                        if child_count == 1 {
-                                            "variation"
-                                        } else {
-                                            "variations"
-                                        }
-                                    )
-                                }),
-                        ),
+                        .child(div().text_size(px(12.0)).text_color(theme.secondary).child(
+                            if is_variation {
+                                "Tailored variation".to_string()
+                            } else {
+                                format!(
+                                    "Master CV · {} {} · {} {}",
+                                    doc.body.sections.len(),
+                                    if doc.body.sections.len() == 1 {
+                                        "section"
+                                    } else {
+                                        "sections"
+                                    },
+                                    child_count,
+                                    if child_count == 1 {
+                                        "variation"
+                                    } else {
+                                        "variations"
+                                    }
+                                )
+                            },
+                        )),
                 ),
         )
         .child(
@@ -1388,7 +1441,6 @@ pub(super) fn render_confirm_delete_cv_modal(
         body,
     )
 }
-
 
 pub(super) fn render_confirm_reset_app_modal(
     workspace: &WorkspaceView,
@@ -1498,4 +1550,3 @@ pub(super) fn render_confirm_reset_app_modal(
         body,
     )
 }
-

@@ -4,13 +4,14 @@
 //! scrubber, and the real embedded Typst compiler together — no mocks.
 
 use vanguard_cv::contracts::{
-    BulletItem, CvRepository, CvSection, JobContext, PdfCompiler, PrivacyGuard, SectionKind,
+    BulletItem, CvLanguage, CvRepository, CvSection, JobContext, PdfCompiler,
+    PiiContactHeader, PrivacyGuard, SanitizedCvBody, SectionKind,
 };
 use vanguard_cv::db::lineage_diff::{ChangeKind, DiffSpanKind, compute_diff};
 use vanguard_cv::db::repository::SqliteRepository;
 use vanguard_cv::db::snapshots::snapshot_before_ai;
-use vanguard_cv::mocks::sample_root_document;
 use vanguard_cv::importer::ImportDraft;
+use vanguard_cv::mocks::sample_root_document;
 use vanguard_cv::pdf::docx_exporter::compile_to_docx;
 use vanguard_cv::pdf::exporter::{export_docx_filename, export_filename, write_docx, write_pdf};
 use vanguard_cv::pdf::typst_compiler::TypstCompiler;
@@ -178,12 +179,18 @@ fn real_typst_engine_exports_and_renders() -> anyhow::Result<()> {
 
     // A4 aspect ratio, within rounding.
     let ratio = f64::from(pages[0].width_px) / f64::from(pages[0].height_px);
-    assert!((ratio - 0.707).abs() < 0.01, "unexpected page ratio {ratio}");
+    assert!(
+        (ratio - 0.707).abs() < 0.01,
+        "unexpected page ratio {ratio}"
+    );
 
     let export_dir = tempfile::tempdir()?;
     let path = write_pdf(&doc, &pdf, export_dir.path())?;
     assert!(path.exists());
-    assert_eq!(path.file_name().unwrap().to_string_lossy(), export_filename(&doc));
+    assert_eq!(
+        path.file_name().unwrap().to_string_lossy(),
+        export_filename(&doc)
+    );
     assert_eq!(std::fs::read(path)?, pdf);
 
     Ok(())
@@ -292,6 +299,61 @@ fn real_docx_exporter_writes_and_roundtrips() -> anyhow::Result<()> {
     let imported = draft.build_master_document("Reimported");
     assert!(imported.pii_header.is_empty());
     assert_eq!(imported.body.sections.len(), doc.body.sections.len());
+
+    Ok(())
+}
+
+#[test]
+fn starter_master_templates_compile_single_page_pdf_docx_and_scrub_pii() -> anyhow::Result<()> {
+    let repo = SqliteRepository::in_memory()?;
+    let compiler = TypstCompiler::new()?;
+    let scrubber = PiiScrubber;
+
+    for lang in [CvLanguage::English, CvLanguage::Arabic] {
+        let title = match lang {
+            CvLanguage::English => "Starter English CV",
+            CvLanguage::Arabic => "السيرة الذاتية الأساسية",
+        };
+        let doc = repo.create_root(
+            title,
+            PiiContactHeader::starter_for_language(lang),
+            SanitizedCvBody::starter_for_language(lang),
+        )?;
+
+        assert_eq!(doc.body.sections.len(), 5);
+
+        // Reload through SQLite and verify round-trip.
+        let loaded = repo.load(doc.id)?;
+        assert_eq!(loaded.body.sections.len(), 5);
+        assert_eq!(loaded.pii_header.full_name, doc.pii_header.full_name);
+
+        // Compile to PDF and verify the starter Master CV fits cleanly onto 1 single A4 page.
+        let pdf = compiler.compile_to_pdf(&loaded.pii_header, &loaded.body)?;
+        assert!(pdf.starts_with(b"%PDF"));
+        let pages = compiler.render_preview_pages(&loaded.pii_header, &loaded.body, 3)?;
+        assert_eq!(
+            pages.len(),
+            1,
+            "starter Master CV for {lang:?} should fit cleanly on 1 A4 page"
+        );
+
+        // Compile to DOCX and verify valid OOXML archive.
+        let docx = compile_to_docx(&loaded.pii_header, &loaded.body)?;
+        assert!(docx.starts_with(b"PK\x03\x04"));
+
+        // Verify PrivacyGuard scrubs any PII header tokens from outbound AI payload.
+        let scrubbed = scrubber.scrub(&loaded.body, &loaded.pii_header)?;
+        for pii_token in [
+            loaded.pii_header.full_name.as_str(),
+            loaded.pii_header.email.as_deref().unwrap_or_default(),
+            loaded.pii_header.phone.as_deref().unwrap_or_default(),
+        ] {
+            assert!(
+                !scrubbed.json.contains(pii_token),
+                "starter PII {pii_token:?} leaked into outbound JSON for {lang:?}"
+            );
+        }
+    }
 
     Ok(())
 }

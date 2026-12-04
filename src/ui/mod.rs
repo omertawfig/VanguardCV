@@ -6,14 +6,7 @@
 //! pub fn run(services: crate::contracts::Services) -> anyhow::Result<()>
 //! ```
 
-#![allow(
-    clippy::too_many_arguments,
-    clippy::collapsible_if,
-    clippy::collapsible_match,
-    clippy::unnecessary_sort_by,
-    clippy::unneeded_struct_pattern,
-    clippy::needless_borrows_for_generic_args
-)]
+#![allow(clippy::too_many_arguments)]
 
 pub mod assets;
 pub mod components;
@@ -40,6 +33,13 @@ const INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-Bold.ttf");
 const SOURCE_SERIF_REGULAR: &[u8] = include_bytes!("../../assets/fonts/SourceSerif4-Regular.otf");
 const SOURCE_SERIF_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/SourceSerif4-Semibold.otf");
 const SOURCE_SERIF_BOLD: &[u8] = include_bytes!("../../assets/fonts/SourceSerif4-Bold.otf");
+const LIBERTINUS_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LibertinusSerif-Regular.ttf");
+const LIBERTINUS_BOLD: &[u8] = include_bytes!("../../assets/fonts/LibertinusSerif-Bold.ttf");
+const LIBERTINUS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LibertinusSerif-Italic.ttf");
+const LIBERTINUS_BOLD_ITALIC: &[u8] =
+    include_bytes!("../../assets/fonts/LibertinusSerif-BoldItalic.ttf");
+const AMIRI_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Amiri-Regular.ttf");
+const AMIRI_BOLD: &[u8] = include_bytes!("../../assets/fonts/Amiri-Bold.ttf");
 
 /// Boots the GPUI application, opens the main VanguardCV window, and runs
 /// the event loop until the window is closed.
@@ -57,6 +57,12 @@ pub fn run(services: Services) -> anyhow::Result<()> {
                     Cow::Borrowed(SOURCE_SERIF_REGULAR),
                     Cow::Borrowed(SOURCE_SERIF_SEMIBOLD),
                     Cow::Borrowed(SOURCE_SERIF_BOLD),
+                    Cow::Borrowed(LIBERTINUS_REGULAR),
+                    Cow::Borrowed(LIBERTINUS_BOLD),
+                    Cow::Borrowed(LIBERTINUS_ITALIC),
+                    Cow::Borrowed(LIBERTINUS_BOLD_ITALIC),
+                    Cow::Borrowed(AMIRI_REGULAR),
+                    Cow::Borrowed(AMIRI_BOLD),
                 ])
                 .expect("bundled UI fonts must load");
 
@@ -97,6 +103,13 @@ pub fn run(services: Services) -> anyhow::Result<()> {
                     let svc = services;
                     move |window: &mut Window, cx: &mut App| {
                         let view = cx.new(|cx| WorkspaceView::new(svc, cx));
+                        let view_for_close = view.clone();
+                        window.on_window_should_close(cx, move |_window, cx| {
+                            view_for_close.update(cx, |this, cx| {
+                                this.prepare_for_app_close(cx);
+                            });
+                            true
+                        });
                         let handle = view.read(cx).focus_handle.clone();
                         window.focus(&handle);
                         view

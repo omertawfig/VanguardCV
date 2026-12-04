@@ -9,11 +9,12 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::contracts::SectionKind;
-use crate::importer::{ImportDraft, ImportLine, ImportLineRole, ImportSectionKind};
+use crate::contracts::{CvLanguage, SectionKind};
+use crate::importer::{ImportLine, ImportLineRole, ImportSectionKind};
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, el_id, render_button, render_decorated_input_box, render_icon,
-    render_icon_button,
+    BadgeShape, ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
+    render_decorated_input_box, render_icon, render_icon_button, render_pill_badge,
+    render_segmented_switch,
 };
 use crate::ui::theme::{RADIUS_LG, Theme};
 use crate::ui::workspace::WorkspaceView;
@@ -45,8 +46,11 @@ pub fn render_import_cv_modal(
     let file_name = draft.source_file_name.clone();
     let format_label = draft.source_format.label();
     let detected_vanguard = draft.detected_vanguard_format;
+    let detected_language = draft.detected_language;
+    let target_language = draft.target_language;
     let warnings = draft.warnings.clone();
     let line_count = draft.lines.len();
+    let preview_pane = render_preview_pane(workspace, parsed_body, stats, side_by_side, theme);
 
     div()
         .w(px(modal_w))
@@ -96,26 +100,38 @@ pub fn render_import_cv_modal(
                                         .text_color(theme.text)
                                         .child("Verify imported master CV"),
                                 )
-                                .child(render_badge(
+                                .child(render_pill_badge(
                                     format_label,
+                                    BadgeShape::Tag,
                                     theme.input,
                                     theme.text,
                                     theme.border,
                                 ))
                                 .child(if detected_vanguard {
-                                    render_badge(
+                                    render_pill_badge(
                                         "VanguardCV layout detected",
+                                        BadgeShape::Tag,
                                         theme.add_bg,
                                         theme.add_text,
                                         theme.add_text,
                                     )
                                 } else {
-                                    render_badge(
+                                    render_pill_badge(
                                         "Auto-parsed · verify below",
+                                        BadgeShape::Tag,
                                         theme.accent_soft,
                                         theme.accent_text,
                                         theme.accent,
                                     )
+                                })
+                                .when(detected_language == CvLanguage::Arabic, |el| {
+                                    el.child(render_pill_badge(
+                                        "Arabic RTL detected",
+                                        BadgeShape::Tag,
+                                        theme.input,
+                                        theme.text,
+                                        theme.border,
+                                    ))
                                 }),
                         )
                         .child(
@@ -183,6 +199,20 @@ pub fn render_import_cv_modal(
                             .flex_1(),
                         ),
                 )
+                .child(render_segmented_switch(
+                    [
+                        SegmentedOption::new("import-lang-en", "English", CvLanguage::English),
+                        SegmentedOption::new("import-lang-ar", "العربية", CvLanguage::Arabic),
+                    ],
+                    target_language,
+                    SegmentedSize::Medium,
+                    theme,
+                    cx,
+                    |this, lang, _, cx| {
+                        this.set_import_language(lang);
+                        cx.notify();
+                    },
+                ))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -293,24 +323,16 @@ pub fn render_import_cv_modal(
                 .when(side_by_side, |el| el.flex_row())
                 .when(!side_by_side, |el| el.flex_col())
                 .overflow_hidden()
-                // Left pane: interactive line classifier
+                // Left pane: virtualized interactive line classifier
                 .child(render_lines_pane(
-                    workspace,
-                    draft,
+                    workspace.import_lines_list_state.clone(),
                     line_count,
                     side_by_side,
                     theme,
                     cx,
                 ))
                 // Right pane: live parsed CV preview
-                .child(render_preview_pane(
-                    workspace,
-                    parsed_body,
-                    stats,
-                    side_by_side,
-                    theme,
-                    cx,
-                )),
+                .child(preview_pane),
         )
         // -------------------------------------------------------------------
         // Footer
@@ -389,8 +411,7 @@ pub fn render_import_cv_modal(
 }
 
 fn render_lines_pane(
-    workspace: &WorkspaceView,
-    draft: &ImportDraft,
+    list_state: ListState,
     line_count: usize,
     side_by_side: bool,
     theme: &Theme,
@@ -436,29 +457,29 @@ fn render_lines_pane(
             ),
     )
     .child(
-        div()
-            .id("import-lines-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&workspace.import_lines_scroll)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let dy = event.delta.pixel_delta(px(28.0)).y;
-                this.scroll_import_lines_by(dy, cx);
-                cx.stop_propagation();
-            }))
-            .p(px(12.0))
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .children(
-                draft
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, line)| render_import_line_row(idx, line, theme, cx)),
-            ),
+        list(
+            list_state,
+            cx.processor(|this, idx, _window, cx| {
+                let Some(line) = this
+                    .import_draft
+                    .as_ref()
+                    .and_then(|d| d.lines.get(idx))
+                    .cloned()
+                else {
+                    return div().into_any_element();
+                };
+                let t = this.theme.clone();
+                div()
+                    .w_full()
+                    .pb(px(7.0))
+                    .child(render_import_line_row(idx, &line, &t, cx))
+                    .into_any_element()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(12.0)),
     )
 }
 
@@ -482,247 +503,244 @@ fn render_import_line_row(
         ImportLineRole::Point => (theme.surface, theme.border_soft, 16.0),
     };
 
-    let mut row = div()
-        .w_full()
-        .pl(px(indent_px))
-        .child(
-            div()
-                .w_full()
-                .p(px(9.0))
-                .rounded(px(6.0))
-                .bg(card_bg)
-                .border_1()
-                .border_color(card_border)
-                .when(is_skip, |el| el.opacity(0.68))
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                // Top metadata + role switcher bar
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.muted)
-                                        .child(format!("#{}", idx + 1)),
-                                )
-                                .when(line.is_likely_pii_header && is_skip, |el| {
-                                    el.child(render_badge(
-                                        "PII header · skipped",
-                                        theme.input,
-                                        theme.muted,
-                                        theme.border_soft,
-                                    ))
-                                })
-                                .when(line.raw.is_heading, |el| {
-                                    el.child(render_badge(
-                                        "Heading",
-                                        theme.input,
-                                        theme.secondary,
-                                        theme.border_soft,
-                                    ))
-                                })
-                                .when(line.raw.is_list_item && !is_skip, |el| {
-                                    el.child(render_badge(
-                                        "Bullet",
-                                        theme.input,
-                                        theme.secondary,
-                                        theme.border_soft,
-                                    ))
+    div().w_full().min_w_0().pl(px(indent_px)).child(
+        div()
+            .w_full()
+            .p(px(9.0))
+            .rounded(px(6.0))
+            .bg(card_bg)
+            .border_1()
+            .border_color(card_border)
+            .when(is_skip, |el| el.opacity(0.68))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            // Top metadata + role switcher bar
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.muted)
+                                    .child(format!("#{}", idx + 1)),
+                            )
+                            .when(line.is_likely_pii_header && is_skip, |el| {
+                                el.child(render_pill_badge(
+                                    "PII header · skipped",
+                                    BadgeShape::Tag,
+                                    theme.input,
+                                    theme.muted,
+                                    theme.border_soft,
+                                ))
+                            })
+                            .when(line.raw.is_heading, |el| {
+                                el.child(render_pill_badge(
+                                    "Heading",
+                                    BadgeShape::Tag,
+                                    theme.input,
+                                    theme.secondary,
+                                    theme.border_soft,
+                                ))
+                            })
+                            .when(line.raw.is_list_item && !is_skip, |el| {
+                                el.child(render_pill_badge(
+                                    "Bullet",
+                                    BadgeShape::Tag,
+                                    theme.input,
+                                    theme.secondary,
+                                    theme.border_soft,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(render_role_pill(
+                                format!("imp-line-{idx}-skip"),
+                                "Skip",
+                                is_skip,
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_import_line_role(idx, ImportLineRole::Skip);
+                                    cx.notify();
                                 }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(render_role_pill(
-                                    format!("imp-line-{idx}-skip"),
-                                    "Skip",
-                                    is_skip,
-                                    false,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_import_line_role(idx, ImportLineRole::Skip);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(render_role_pill(
-                                    format!("imp-line-{idx}-sec"),
-                                    "Section",
-                                    is_section,
-                                    true,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_import_line_role(
-                                            idx,
-                                            ImportLineRole::Section {
-                                                kind: ImportSectionKind::Timeline,
-                                            },
-                                        );
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(render_role_pill(
-                                    format!("imp-line-{idx}-entry"),
-                                    "Entry",
-                                    is_entry,
-                                    false,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_import_line_role(idx, ImportLineRole::Entry);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(render_role_pill(
-                                    format!("imp-line-{idx}-role"),
-                                    "Role",
-                                    is_role,
-                                    false,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_import_line_role(
-                                            idx,
-                                            ImportLineRole::EntrySubheading,
-                                        );
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(render_role_pill(
-                                    format!("imp-line-{idx}-point"),
-                                    "Point",
-                                    is_point,
-                                    false,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.set_import_line_role(idx, ImportLineRole::Point);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .when(idx > 0 && is_point, |el| {
-                                    el.child(
-                                        div()
-                                            .id(el_id(format!("imp-line-{idx}-merge")))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.0))
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .bg(theme.input)
-                                            .border_1()
-                                            .border_color(theme.border_control)
-                                            .hover(|s| s.bg(theme.hover).border_color(theme.secondary))
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.secondary)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.merge_import_line_up(idx);
-                                                cx.notify();
-                                            }))
-                                            .child(render_icon(IconName::Up, 11.0, theme.secondary))
-                                            .child("Merge"),
-                                    )
+                            ))
+                            .child(render_role_pill(
+                                format!("imp-line-{idx}-sec"),
+                                "Section",
+                                is_section,
+                                true,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_import_line_role(
+                                        idx,
+                                        ImportLineRole::Section {
+                                            kind: ImportSectionKind::Timeline,
+                                        },
+                                    );
+                                    cx.notify();
                                 }),
-                        ),
-                )
-                // Extracted line text
-                .child(
-                    div()
-                        .w_full()
-                        .text_size(if is_section { px(12.5) } else { px(12.0) })
-                        .line_height(px(17.5))
-                        .font_weight(if is_section || is_entry || is_role {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if is_skip {
-                            theme.muted
-                        } else if is_section {
-                            theme.accent_text
-                        } else {
-                            theme.text
-                        })
-                        .child(line.text.clone()),
-                )
-                // Section layout type chooser (shown inline on Section lines)
-                .when_some(
-                    match line.role {
-                        ImportLineRole::Section { kind } => Some(kind),
-                        _ => None,
-                    },
-                    |el, active_kind| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(5.0))
-                                .pt(px(2.0))
-                                .child(
+                            ))
+                            .child(render_role_pill(
+                                format!("imp-line-{idx}-entry"),
+                                "Entry",
+                                is_entry,
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_import_line_role(idx, ImportLineRole::Entry);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_role_pill(
+                                format!("imp-line-{idx}-role"),
+                                "Role",
+                                is_role,
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_import_line_role(idx, ImportLineRole::EntrySubheading);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_role_pill(
+                                format!("imp-line-{idx}-point"),
+                                "Point",
+                                is_point,
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_import_line_role(idx, ImportLineRole::Point);
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(idx > 0 && is_point, |el| {
+                                let hover_bg = theme.hover;
+                                let hover_border = theme.secondary;
+                                el.child(
                                     div()
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.secondary)
-                                        .child("Section type:"),
-                                )
-                                .children(ImportSectionKind::ALL.into_iter().map(|kind| {
-                                    let selected = kind == active_kind;
-                                    div()
-                                        .id(el_id(format!(
-                                            "imp-sec-{idx}-{}",
-                                            kind.label().to_ascii_lowercase()
-                                        )))
+                                        .id(el_id(format!("imp-line-{idx}-merge")))
                                         .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .px(px(7.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .bg(if selected {
-                                            theme.accent
-                                        } else {
-                                            theme.surface
-                                        })
+                                        .bg(theme.input)
                                         .border_1()
-                                        .border_color(if selected {
-                                            theme.accent
-                                        } else {
-                                            theme.border_control
-                                        })
-                                        .hover(|s| s.border_color(theme.accent))
+                                        .border_color(theme.border_control)
+                                        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
                                         .text_size(px(11.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if selected {
-                                            theme.on_accent
-                                        } else {
-                                            theme.secondary
-                                        })
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.secondary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_import_section_kind(idx, kind);
+                                            this.merge_import_line_up(idx);
                                             cx.notify();
                                         }))
-                                        .child(kind.label())
-                                })),
-                        )
-                    },
-                ),
-        );
-
-    row = row.min_w_0();
-    row
+                                        .child(render_icon(IconName::Up, 11.0, theme.secondary))
+                                        .child("Merge"),
+                                )
+                            }),
+                    ),
+            )
+            // Extracted line text
+            .child(
+                div()
+                    .w_full()
+                    .text_size(if is_section { px(12.5) } else { px(12.0) })
+                    .line_height(px(17.5))
+                    .font_weight(if is_section || is_entry || is_role {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if is_skip {
+                        theme.muted
+                    } else if is_section {
+                        theme.accent_text
+                    } else {
+                        theme.text
+                    })
+                    .child(line.text.clone()),
+            )
+            // Section layout type chooser (shown inline on Section lines)
+            .when_some(
+                match line.role {
+                    ImportLineRole::Section { kind } => Some(kind),
+                    _ => None,
+                },
+                |el, active_kind| {
+                    let accent = theme.accent;
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.0))
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.secondary)
+                                    .child("Section type:"),
+                            )
+                            .children(ImportSectionKind::ALL.into_iter().map(|kind| {
+                                let selected = kind == active_kind;
+                                div()
+                                    .id(el_id(format!(
+                                        "imp-sec-{idx}-{}",
+                                        kind.label().to_ascii_lowercase()
+                                    )))
+                                    .cursor_pointer()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(if selected {
+                                        theme.accent
+                                    } else {
+                                        theme.surface
+                                    })
+                                    .border_1()
+                                    .border_color(if selected {
+                                        theme.accent
+                                    } else {
+                                        theme.border_control
+                                    })
+                                    .hover(move |s| s.border_color(accent))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if selected {
+                                        theme.on_accent
+                                    } else {
+                                        theme.secondary
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_import_section_kind(idx, kind);
+                                        cx.notify();
+                                    }))
+                                    .child(kind.label())
+                            })),
+                    )
+                },
+            ),
+    )
 }
 
 fn render_preview_pane(
@@ -731,7 +749,6 @@ fn render_preview_pane(
     stats: crate::importer::ImportStats,
     side_by_side: bool,
     theme: &Theme,
-    cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let mut pane = div()
         .min_h_0()
@@ -746,6 +763,8 @@ fn render_preview_pane(
     } else {
         pane = pane.flex_1();
     }
+
+    let is_rtl = body.language.is_rtl();
 
     pane.child(
         div()
@@ -783,11 +802,6 @@ fn render_preview_pane(
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&workspace.import_preview_scroll)
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let dy = event.delta.pixel_delta(px(28.0)).y;
-                this.scroll_import_preview_by(dy, cx);
-                cx.stop_propagation();
-            }))
             .p(px(12.0))
             .flex()
             .flex_col()
@@ -842,6 +856,7 @@ fn render_preview_pane(
                     .child(
                         div()
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
@@ -852,13 +867,19 @@ fn render_preview_pane(
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .when(is_rtl, |el| el.text_right())
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.text)
-                                    .child(sec.title.to_uppercase()),
+                                    .child(if is_rtl {
+                                        sec.title.clone()
+                                    } else {
+                                        sec.title.to_uppercase()
+                                    }),
                             )
-                            .child(render_badge(
+                            .child(render_pill_badge(
                                 sec.kind_name(),
+                                BadgeShape::Tag,
                                 theme.input,
                                 theme.secondary,
                                 theme.border_soft,
@@ -866,6 +887,7 @@ fn render_preview_pane(
                     )
                     .child(match &sec.kind {
                         SectionKind::Summary { text } => div()
+                            .when(is_rtl, |el| el.text_right())
                             .text_size(px(12.0))
                             .line_height(px(17.0))
                             .text_color(if text.trim().is_empty() {
@@ -890,17 +912,21 @@ fn render_preview_pane(
                                     .flex_col()
                                     .gap(px(8.0))
                                     .children(entries.iter().map(|entry| {
-                                        let date_str = entry.date_range();
+                                        let date_str = entry.date_range_for(body.language);
                                         div()
                                             .flex()
                                             .flex_col()
                                             .gap(px(3.0))
-                                            .pl(px(8.0))
-                                            .border_l_2()
-                                            .border_color(theme.accent)
+                                            .when(!is_rtl, |el| {
+                                                el.pl(px(8.0)).border_l_2().border_color(theme.accent)
+                                            })
+                                            .when(is_rtl, |el| {
+                                                el.pr(px(8.0)).border_r_2().border_color(theme.accent)
+                                            })
                                             .child(
                                                 div()
                                                     .flex()
+                                                    .when(is_rtl, |el| el.flex_row_reverse())
                                                     .flex_wrap()
                                                     .items_baseline()
                                                     .justify_between()
@@ -926,6 +952,7 @@ fn render_preview_pane(
                                                 |el, sub| {
                                                     el.child(
                                                         div()
+                                                            .when(is_rtl, |d| d.text_right())
                                                             .text_size(px(12.0))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(theme.secondary)
@@ -936,13 +963,20 @@ fn render_preview_pane(
                                             .children(entry.bullets.iter().map(|b| {
                                                 div()
                                                     .flex()
+                                                    .when(is_rtl, |d| d.flex_row_reverse())
                                                     .items_start()
                                                     .gap(px(5.0))
                                                     .text_size(px(11.0))
                                                     .line_height(px(16.0))
                                                     .text_color(theme.secondary)
                                                     .child(div().text_color(theme.accent).child("•"))
-                                                    .child(div().flex_1().min_w_0().child(b.text.clone()))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .when(is_rtl, |d| d.text_right())
+                                                            .child(b.text.clone()),
+                                                    )
                                             }))
                                     }))
                             }
@@ -960,6 +994,7 @@ fn render_preview_pane(
                                     .gap(px(5.0))
                                     .children(categories.iter().map(|cat| {
                                         div()
+                                            .when(is_rtl, |d| d.text_right())
                                             .text_size(px(12.0))
                                             .line_height(px(16.5))
                                             .text_color(theme.secondary)
@@ -985,6 +1020,7 @@ fn render_preview_pane(
                                     .children(items.iter().map(|item| {
                                         div()
                                             .flex()
+                                            .when(is_rtl, |d| d.flex_row_reverse())
                                             .items_start()
                                             .gap(px(5.0))
                                             .text_size(px(11.0))
@@ -992,7 +1028,11 @@ fn render_preview_pane(
                                             .text_color(theme.secondary)
                                             .child(div().text_color(theme.accent).child("•"))
                                             .child(
-                                                div().flex_1().min_w_0().child(item.text.clone()),
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .when(is_rtl, |d| d.text_right())
+                                                    .child(item.text.clone()),
                                             )
                                     }))
                             }
@@ -1017,6 +1057,7 @@ fn render_role_pill(
     } else {
         (theme.surface, theme.border_soft, theme.muted)
     };
+    let hover_border = theme.secondary;
 
     div()
         .id(el_id(id))
@@ -1027,7 +1068,7 @@ fn render_role_pill(
         .bg(bg)
         .border_1()
         .border_color(border)
-        .hover(|s| s.border_color(theme.secondary))
+        .hover(move |s| s.border_color(hover_border))
         .text_size(px(11.0))
         .font_weight(if active {
             FontWeight::BOLD
@@ -1037,19 +1078,4 @@ fn render_role_pill(
         .text_color(fg)
         .on_click(on_click)
         .child(label)
-}
-
-fn render_badge(label: &str, bg: Rgba, fg: Rgba, border: Rgba) -> Div {
-    div()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
-        .rounded(px(4.0))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
-        .child(label.to_string())
 }

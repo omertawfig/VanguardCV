@@ -36,8 +36,78 @@ pub mod settings_keys {
     pub const JOB_PROFILES_CACHE: &str = "jobs.saved_profiles_v1";
     /// Preferred ISO 3166-1 alpha-2 country code for Job Discovery searches (empty = Worldwide).
     pub const JOB_COUNTRY: &str = "jobs.country";
-    /// Whether automatic background update checks and downloads are enabled ("true"/"false").
+    /// Whether automatic background update downloads and install-on-close are enabled ("true"/"false").
     pub const AUTO_UPDATE_ENABLED: &str = "app.auto_update_enabled";
+    /// Release version explicitly skipped by the user from the sidebar update notification.
+    pub const SKIPPED_UPDATE_VERSION: &str = "app.skipped_update_version";
+}
+
+// ---------------------------------------------------------------------------
+// Document language & template direction
+// ---------------------------------------------------------------------------
+
+/// Writing language and template layout direction for a CV document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CvLanguage {
+    #[default]
+    English,
+    Arabic,
+}
+
+impl CvLanguage {
+    /// Returns `true` for right-to-left templates (Arabic).
+    pub fn is_rtl(self) -> bool {
+        matches!(self, Self::Arabic)
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Arabic => "العربية",
+        }
+    }
+
+    pub fn template_label(self) -> &'static str {
+        match self {
+            Self::English => "English (Classic Serif)",
+            Self::Arabic => "العربية (Classic RTL)",
+        }
+    }
+
+    pub fn short_badge(self) -> &'static str {
+        match self {
+            Self::English => "EN",
+            Self::Arabic => "عربي",
+        }
+    }
+
+    /// Localized current-role suffix rendered in timeline date ranges.
+    pub fn currently_label(self) -> &'static str {
+        match self {
+            Self::English => "(Currently)",
+            Self::Arabic => "(حالياً)",
+        }
+    }
+
+    /// Returns `true` if `ch` is in any Unicode Arabic script block
+    /// (standard Arabic, Supplement, Extended-A, Presentation Forms A & B).
+    pub fn is_arabic_char(ch: char) -> bool {
+        let code = ch as u32;
+        matches!(
+            code,
+            0x0600..=0x06FF
+                | 0x0750..=0x077F
+                | 0x08A0..=0x08FF
+                | 0xFB50..=0xFDFF
+                | 0xFE70..=0xFEFF
+        )
+    }
+
+    /// Returns `true` if `text` contains at least one Arabic script character.
+    pub fn contains_arabic(text: &str) -> bool {
+        text.chars().any(Self::is_arabic_char)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -110,7 +180,6 @@ impl CvSummary {
     pub fn is_root(&self) -> bool {
         self.parent_id.is_none()
     }
-
 }
 
 impl From<&CvDocument> for CvSummary {
@@ -155,23 +224,135 @@ impl JobContext {
 // Strictly-local PII header
 // ---------------------------------------------------------------------------
 
+/// Standard contact detail fields rendered on the top header line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactFieldKey {
+    Email,
+    Phone,
+    Location,
+}
+
+impl ContactFieldKey {
+    pub const ALL: [ContactFieldKey; 3] = [
+        ContactFieldKey::Email,
+        ContactFieldKey::Phone,
+        ContactFieldKey::Location,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Email => "Email",
+            Self::Phone => "Phone",
+            Self::Location => "Location",
+        }
+    }
+
+    /// Deterministic stable UUID used by UI drag-and-drop slide animations.
+    pub fn stable_drag_id(self) -> ItemId {
+        match self {
+            Self::Email => Uuid::from_u128(0x434f_4e54_4143_545f_454d_4149_4c00_0001),
+            Self::Phone => Uuid::from_u128(0x434f_4e54_4143_545f_5048_4f4e_4500_0002),
+            Self::Location => Uuid::from_u128(0x434f_4e54_4143_545f_4c4f_4341_5400_0003),
+        }
+    }
+
+    /// Whether the field value (such as email addresses or `+966 ...` phone numbers)
+    /// should be bidi-isolated as LTR when rendered inside an RTL Arabic header.
+    pub fn force_ltr_in_rtl(self) -> bool {
+        matches!(self, Self::Email | Self::Phone)
+    }
+}
+
+pub fn default_contact_field_order() -> Vec<ContactFieldKey> {
+    ContactFieldKey::ALL.to_vec()
+}
+
+/// A rendered contact item on the top personal-information header line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactDisplayItem {
+    pub text: String,
+    pub force_ltr: bool,
+}
+
 /// Strictly-local personally identifiable information.
 ///
 /// This type intentionally lives outside [`SanitizedCvBody`] and must never be
 /// handed to the AI orchestrator. Only [`PrivacyGuard`] may read it in order to
 /// build a redaction dictionary.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PiiContactHeader {
     pub full_name: String,
     pub headline_job_title: Option<String>,
     pub email: Option<String>,
     pub phone: Option<String>,
     pub location: Option<String>,
+    /// Display order for `email`, `phone`, and `location` in the top header.
+    #[serde(default = "default_contact_field_order")]
+    pub contact_field_order: Vec<ContactFieldKey>,
     pub social_links: Vec<SocialLink>,
     pub custom_fields: Vec<CustomHeaderField>,
 }
 
+impl Default for PiiContactHeader {
+    fn default() -> Self {
+        Self {
+            full_name: String::new(),
+            headline_job_title: None,
+            email: None,
+            phone: None,
+            location: None,
+            contact_field_order: default_contact_field_order(),
+            social_links: Vec::new(),
+            custom_fields: Vec::new(),
+        }
+    }
+}
+
 impl PiiContactHeader {
+    /// Builds editable template contact header placeholders localized for a new Master CV.
+    pub fn starter_for_language(language: CvLanguage) -> Self {
+        let (full_name, headline, phone, location) = match language {
+            CvLanguage::English => (
+                "Your Full Name",
+                "Target Role / Professional Headline",
+                "+1 (555) 000-0000",
+                "City, Country",
+            ),
+            CvLanguage::Arabic => (
+                "الاسم الكامل",
+                "المسمى الوظيفي / التخصص المهني",
+                "+966 50 000 0000",
+                "المدينة، الدولة",
+            ),
+        };
+        Self {
+            full_name: full_name.to_string(),
+            headline_job_title: Some(headline.to_string()),
+            email: Some("name@example.com".to_string()),
+            phone: Some(phone.to_string()),
+            location: Some(location.to_string()),
+            contact_field_order: default_contact_field_order(),
+            social_links: vec![
+                SocialLink {
+                    id: Uuid::new_v4(),
+                    platform: "LinkedIn".to_string(),
+                    display_text: "linkedin.com/in/your-handle".to_string(),
+                    url: "https://linkedin.com/in/your-handle".to_string(),
+                    enabled: true,
+                },
+                SocialLink {
+                    id: Uuid::new_v4(),
+                    platform: "GitHub".to_string(),
+                    display_text: "github.com/your-handle".to_string(),
+                    url: "https://github.com/your-handle".to_string(),
+                    enabled: true,
+                },
+            ],
+            custom_fields: Vec::new(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.full_name.trim().is_empty()
             && self
@@ -187,30 +368,68 @@ impl PiiContactHeader {
             && self.custom_fields.is_empty()
     }
 
-    /// Contact line items used in the centered PDF header, in display order.
-    pub fn contact_items(&self) -> Vec<String> {
+    /// Normalized display order for `Email`, `Phone`, and `Location`.
+    /// Always contains each standard contact field exactly once.
+    pub fn ordered_contact_fields(&self) -> Vec<ContactFieldKey> {
+        let mut out = Vec::with_capacity(ContactFieldKey::ALL.len());
+        for &field in &self.contact_field_order {
+            if !out.contains(&field) {
+                out.push(field);
+            }
+        }
+        for field in ContactFieldKey::ALL {
+            if !out.contains(&field) {
+                out.push(field);
+            }
+        }
+        out
+    }
+
+    /// Ensures `contact_field_order` is normalized in place before mutation.
+    pub fn normalize_contact_field_order(&mut self) {
+        self.contact_field_order = self.ordered_contact_fields();
+    }
+
+    /// Contact line items used in the centered PDF, DOCX, and preview headers,
+    /// in user-configured display order, with bidi directionality hints.
+    pub fn contact_display_items(&self) -> Vec<ContactDisplayItem> {
         let mut items = Vec::new();
-        if let Some(email) = self.email.as_deref().filter(|v| !v.trim().is_empty()) {
-            items.push(email.trim().to_string());
-        }
-        if let Some(phone) = self.phone.as_deref().filter(|v| !v.trim().is_empty()) {
-            items.push(phone.trim().to_string());
-        }
-        if let Some(location) = self.location.as_deref().filter(|v| !v.trim().is_empty()) {
-            items.push(location.trim().to_string());
+        for field in self.ordered_contact_fields() {
+            let value = match field {
+                ContactFieldKey::Email => self.email.as_deref(),
+                ContactFieldKey::Phone => self.phone.as_deref(),
+                ContactFieldKey::Location => self.location.as_deref(),
+            };
+            if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) {
+                items.push(ContactDisplayItem {
+                    text: v.to_string(),
+                    force_ltr: field.force_ltr_in_rtl(),
+                });
+            }
         }
         for field in self.custom_fields.iter().filter(|f| f.enabled) {
             let value = field.value.trim();
             if !value.is_empty() {
                 let label = field.label.trim();
-                if label.is_empty() {
-                    items.push(value.to_string());
+                let text = if label.is_empty() {
+                    value.to_string()
                 } else {
-                    items.push(format!("{label}: {value}"));
-                }
+                    format!("{label}: {value}")
+                };
+                let force_ltr = !CvLanguage::contains_arabic(&text)
+                    && (text.contains('@') || text.contains("://") || text.starts_with('+'));
+                items.push(ContactDisplayItem { text, force_ltr });
             }
         }
         items
+    }
+
+    /// Contact line items used in the centered PDF header, in display order.
+    pub fn contact_items(&self) -> Vec<String> {
+        self.contact_display_items()
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
     }
 }
 
@@ -241,14 +460,244 @@ pub struct CustomHeaderField {
 /// The AI-visible CV body. Contains no contact PII by construction.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SanitizedCvBody {
+    /// Document writing language and PDF/DOCX template direction.
+    #[serde(default)]
+    pub language: CvLanguage,
     pub sections: Vec<CvSection>,
 }
 
 impl SanitizedCvBody {
+    /// Builds starter main sections and structured editable placeholders localized
+    /// for a newly created Master CV so users can immediately click and edit every
+    /// field directly inside the template preview.
+    pub fn starter_for_language(language: CvLanguage) -> Self {
+        match language {
+            CvLanguage::English => Self {
+                language,
+                sections: vec![
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "Professional summary".to_string(),
+                        enabled: true,
+                        kind: SectionKind::Summary {
+                            text: "Concise 2–3 sentence overview highlighting your years of experience, core domain expertise, and measurable outcomes relevant to your target role.".to_string(),
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "Professional experience".to_string(),
+                        enabled: true,
+                        kind: SectionKind::TimelineEntries {
+                            entries: vec![TimelineEntry {
+                                id: Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "Organization / Company Name".to_string(),
+                                secondary_heading: Some("Role / Job Title".to_string()),
+                                start_date: "Jan 2023".to_string(),
+                                end_date: None,
+                                is_current: true,
+                                bullets: vec![
+                                    BulletItem::new(
+                                        "Led a key project or engineering initiative, describing what you built and the measurable business impact.",
+                                    ),
+                                    BulletItem::new(
+                                        "Improved reliability, security, or delivery speed by X% through targeted architecture and automation.",
+                                    ),
+                                ],
+                                tags: Vec::new(),
+                            }],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "Education".to_string(),
+                        enabled: true,
+                        kind: SectionKind::TimelineEntries {
+                            entries: vec![TimelineEntry {
+                                id: Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "University / Institution Name".to_string(),
+                                secondary_heading: Some(
+                                    "Degree & Major (e.g., B.Sc. in Computer Science)".to_string(),
+                                ),
+                                start_date: "Sep 2018".to_string(),
+                                end_date: Some("Jun 2022".to_string()),
+                                is_current: false,
+                                bullets: vec![BulletItem::new(
+                                    "Relevant coursework, academic honors, or capstone project.",
+                                )],
+                                tags: Vec::new(),
+                            }],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "Skills & others".to_string(),
+                        enabled: true,
+                        kind: SectionKind::CategorizedInlineList {
+                            categories: vec![
+                                SkillCategoryItem {
+                                    id: Uuid::new_v4(),
+                                    origin_item_id: None,
+                                    enabled: true,
+                                    category_label: "Technical skills".to_string(),
+                                    separator: ", ".to_string(),
+                                    items: vec![
+                                        "Core Skill 1".to_string(),
+                                        "Core Skill 2".to_string(),
+                                        "Framework / Tool".to_string(),
+                                        "Platform".to_string(),
+                                    ],
+                                },
+                                SkillCategoryItem {
+                                    id: Uuid::new_v4(),
+                                    origin_item_id: None,
+                                    enabled: true,
+                                    category_label: "Languages".to_string(),
+                                    separator: ", ".to_string(),
+                                    items: vec![
+                                        "English (Fluent)".to_string(),
+                                        "Second Language".to_string(),
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "Certifications & awards".to_string(),
+                        enabled: true,
+                        kind: SectionKind::SimpleBulletList {
+                            items: vec![BulletItem::new(
+                                "Certification or Award Name — Issuing Organization (Year)",
+                            )],
+                        },
+                    },
+                ],
+            },
+            CvLanguage::Arabic => Self {
+                language,
+                sections: vec![
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "الملخص المهني".to_string(),
+                        enabled: true,
+                        kind: SectionKind::Summary {
+                            text: "نبذة مهنية موجزة من جملتين إلى ثلاث جمل تسلط الضوء على سنوات الخبرة ومجالات التخصص الرئيسية وأبرز الإنجازات القابلة للقياس.".to_string(),
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "الخبرات المهنية".to_string(),
+                        enabled: true,
+                        kind: SectionKind::TimelineEntries {
+                            entries: vec![TimelineEntry {
+                                id: Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "اسم الشركة أو المؤسسة".to_string(),
+                                secondary_heading: Some("المسمى الوظيفي".to_string()),
+                                start_date: "يناير 2023".to_string(),
+                                end_date: None,
+                                is_current: true,
+                                bullets: vec![
+                                    BulletItem::new(
+                                        "قيادة مشروع رئيسي أو مبادرة تقنية مع توضيح ما تم إنجازه والأثر القابل للقياس على العمل.",
+                                    ),
+                                    BulletItem::new(
+                                        "تحسين الكفاءة أو الأداء أو جودة الأنظمة بنسبة ملموسة من خلال التطوير والأتمتة.",
+                                    ),
+                                ],
+                                tags: Vec::new(),
+                            }],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "التعليم".to_string(),
+                        enabled: true,
+                        kind: SectionKind::TimelineEntries {
+                            entries: vec![TimelineEntry {
+                                id: Uuid::new_v4(),
+                                origin_item_id: None,
+                                enabled: true,
+                                primary_heading: "اسم الجامعة أو المؤسسة التعليمية".to_string(),
+                                secondary_heading: Some(
+                                    "الدرجة العلمية والتخصص (مثال: بكالوريوس علوم الحاسب)".to_string(),
+                                ),
+                                start_date: "سبتمبر 2018".to_string(),
+                                end_date: Some("يونيو 2022".to_string()),
+                                is_current: false,
+                                bullets: vec![BulletItem::new(
+                                    "أبرز المقررات ذات الصلة أو مرتبة الشرف أو مشروع التخرج.",
+                                )],
+                                tags: Vec::new(),
+                            }],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "المهارات وغيرها".to_string(),
+                        enabled: true,
+                        kind: SectionKind::CategorizedInlineList {
+                            categories: vec![
+                                SkillCategoryItem {
+                                    id: Uuid::new_v4(),
+                                    origin_item_id: None,
+                                    enabled: true,
+                                    category_label: "المهارات التقنية".to_string(),
+                                    separator: "، ".to_string(),
+                                    items: vec![
+                                        "مهارة أساسية 1".to_string(),
+                                        "مهارة أساسية 2".to_string(),
+                                        "أداة أو إطار عمل".to_string(),
+                                        "منصة تقنية".to_string(),
+                                    ],
+                                },
+                                SkillCategoryItem {
+                                    id: Uuid::new_v4(),
+                                    origin_item_id: None,
+                                    enabled: true,
+                                    category_label: "اللغات".to_string(),
+                                    separator: "، ".to_string(),
+                                    items: vec![
+                                        "العربية (اللغة الأم)".to_string(),
+                                        "الإنجليزية (إجادة تامة)".to_string(),
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                    CvSection {
+                        id: Uuid::new_v4(),
+                        origin_item_id: None,
+                        title: "الشهادات والجوائز".to_string(),
+                        enabled: true,
+                        kind: SectionKind::SimpleBulletList {
+                            items: vec![BulletItem::new(
+                                "اسم الشهادة المهنية أو الجائزة — الجهة المانحة (السنة)",
+                            )],
+                        },
+                    },
+                ],
+            },
+        }
+    }
+
     pub fn section(&self, id: ItemId) -> Option<&CvSection> {
         self.sections.iter().find(|s| s.id == id)
     }
-
 
     /// Every bullet in the body, in document order.
     pub fn bullets(&self) -> Vec<&BulletItem> {
@@ -308,7 +757,6 @@ impl SanitizedCvBody {
         }
         None
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,7 +764,7 @@ pub struct CvSection {
     pub id: ItemId,
     /// Links this section back to the Root CV item it was cloned from.
     pub origin_item_id: Option<ItemId>,
-    /// Rendered uppercase in the PDF, e.g. "PROFESSIONAL EXPERIENCE".
+    /// Rendered uppercase in the English PDF, e.g. "PROFESSIONAL EXPERIENCE".
     pub title: String,
     /// Can be toggled off per Child Sub-Variation.
     pub enabled: bool,
@@ -347,19 +795,18 @@ pub enum SectionKind {
     SimpleBulletList { items: Vec<BulletItem> },
 }
 
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineEntry {
     pub id: ItemId,
     pub origin_item_id: Option<ItemId>,
     pub enabled: bool,
-    /// Line 1 left: company / organization / university.
+    /// Line 1 left (or right in RTL): company / organization / university.
     pub primary_heading: String,
-    /// Line 2 left: job title / degree (bold).
+    /// Line 2 left (or right in RTL): job title / degree (bold).
     pub secondary_heading: Option<String>,
-    /// e.g. "Apr 2020".
+    /// e.g. "Apr 2020" or "أبريل 2020".
     pub start_date: String,
-    /// `None` with `is_current = true` renders "(Currently)".
+    /// `None` with `is_current = true` renders "(Currently)" or "(حالياً)".
     pub end_date: Option<String>,
     pub is_current: bool,
     pub bullets: Vec<BulletItem>,
@@ -382,20 +829,26 @@ impl TimelineEntry {
         }
     }
 
-    /// Human-readable date range used by the editor and the PDF template.
-    pub fn date_range(&self) -> String {
+    /// Human-readable date range localized for `language`.
+    pub fn date_range_for(&self, language: CvLanguage) -> String {
         let start = self.start_date.trim();
+        let current = language.currently_label();
         if self.is_current {
             if start.is_empty() {
-                return "(Currently)".to_string();
+                return current.to_string();
             }
-            return format!("{} - (Currently)", start);
+            return format!("{start} - {current}");
         }
         match self.end_date.as_deref().map(str::trim) {
-            Some(end) if !end.is_empty() && !start.is_empty() => format!("{} - {}", start, end),
+            Some(end) if !end.is_empty() && !start.is_empty() => format!("{start} - {end}"),
             Some(end) if !end.is_empty() => end.to_string(),
             _ => start.to_string(),
         }
+    }
+
+    /// Human-readable date range used by the editor and the English PDF template.
+    pub fn date_range(&self) -> String {
+        self.date_range_for(CvLanguage::English)
     }
 }
 
@@ -935,7 +1388,6 @@ pub struct AtsScore {
     pub score: u8,
 }
 
-
 /// Request for the full "Generate Job Variation" agent run.
 #[derive(Debug, Clone)]
 pub struct VariationRequest {
@@ -1128,6 +1580,122 @@ impl Services {
             pdf,
             ai,
             skills,
+        }
+    }
+}
+
+#[cfg(test)]
+mod contracts_tests {
+    use super::*;
+
+    #[test]
+    fn contact_header_respects_custom_order_and_normalizes_missing_or_duplicate_keys() {
+        let mut header = PiiContactHeader {
+            full_name: "أحمد السالم".to_string(),
+            headline_job_title: Some("مهندس برمجيات".to_string()),
+            email: Some("ahmad@example.com".to_string()),
+            phone: Some("+966 50 123 4567".to_string()),
+            location: Some("الرياض، السعودية".to_string()),
+            contact_field_order: vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ],
+            social_links: vec![],
+            custom_fields: vec![],
+        };
+
+        assert_eq!(
+            header.contact_items(),
+            vec![
+                "الرياض، السعودية".to_string(),
+                "+966 50 123 4567".to_string(),
+                "ahmad@example.com".to_string(),
+            ]
+        );
+        let display = header.contact_display_items();
+        assert_eq!(display.len(), 3);
+        assert!(!display[0].force_ltr);
+        assert!(display[1].force_ltr);
+        assert!(display[2].force_ltr);
+
+        // Duplicates and missing keys are normalized deterministically.
+        header.contact_field_order = vec![ContactFieldKey::Phone, ContactFieldKey::Phone];
+        header.normalize_contact_field_order();
+        assert_eq!(
+            header.contact_field_order,
+            vec![
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+                ContactFieldKey::Location,
+            ]
+        );
+    }
+
+    #[test]
+    fn v004_json_without_language_or_contact_order_deserializes_with_defaults() {
+        let legacy_header_json = r#"{
+            "full_name": "Jordan Blake",
+            "headline_job_title": "Security Engineer",
+            "email": "jordan@example.com",
+            "phone": "+1 555 0100",
+            "location": "Berlin, Germany",
+            "social_links": [],
+            "custom_fields": []
+        }"#;
+        let header: PiiContactHeader =
+            serde_json::from_str(legacy_header_json).expect("legacy PiiContactHeader");
+        assert_eq!(
+            header.ordered_contact_fields(),
+            default_contact_field_order()
+        );
+        assert_eq!(
+            header.contact_items(),
+            vec![
+                "jordan@example.com".to_string(),
+                "+1 555 0100".to_string(),
+                "Berlin, Germany".to_string(),
+            ]
+        );
+
+        let legacy_body_json = r#"{"sections": []}"#;
+        let body: SanitizedCvBody =
+            serde_json::from_str(legacy_body_json).expect("legacy SanitizedCvBody");
+        assert_eq!(body.language, CvLanguage::English);
+        assert!(!body.language.is_rtl());
+    }
+
+    #[test]
+    fn starter_master_templates_populate_main_sections_and_placeholders_in_both_languages() {
+        for lang in [CvLanguage::English, CvLanguage::Arabic] {
+            let pii = PiiContactHeader::starter_for_language(lang);
+            assert!(!pii.is_empty());
+            assert!(!pii.full_name.trim().is_empty());
+            assert!(
+                pii.headline_job_title
+                    .as_deref()
+                    .is_some_and(|h| !h.is_empty())
+            );
+            assert_eq!(pii.contact_items().len(), 3);
+            assert_eq!(pii.social_links.len(), 2);
+
+            let body = SanitizedCvBody::starter_for_language(lang);
+            assert_eq!(body.language, lang);
+            assert_eq!(body.sections.len(), 5);
+            assert!(
+                body.sections
+                    .iter()
+                    .all(|s| s.enabled && !s.title.trim().is_empty())
+            );
+            assert!(!body.bullets().is_empty());
+            if lang == CvLanguage::Arabic {
+                assert!(CvLanguage::contains_arabic(&pii.full_name));
+                assert!(
+                    body.sections
+                        .iter()
+                        .all(|s| CvLanguage::contains_arabic(&s.title))
+                );
+            }
         }
     }
 }

@@ -59,6 +59,7 @@ impl WorkspaceView {
 
     /// Reloads all documents from SQLite, preserving `active_doc_id` if still present.
     pub fn reload_documents_from_db(&mut self, cx: &mut Context<Self>) {
+        self.active_preview_edit = None;
         self.documents = load_all_documents(&self.services);
         if let Some(active_id) = self.active_doc_id
             && !self.documents.iter().any(|d| d.id == active_id)
@@ -249,7 +250,7 @@ impl WorkspaceView {
     }
 
     pub fn split_preview_pane_width(&self) -> f32 {
-        (self.content_width() * 0.42).clamp(360.0, 520.0)
+        compute_split_preview_pane_width(self.content_width(), self.preview_mode)
     }
 
     pub fn editor_pane_width(&self) -> f32 {
@@ -276,6 +277,7 @@ impl WorkspaceView {
     }
 
     pub fn toggle_split_preview(&mut self, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
         if self.can_show_split_preview() {
             self.split_preview_open = !self.split_preview_open;
             if self.split_preview_open {
@@ -372,6 +374,7 @@ impl WorkspaceView {
     }
 
     pub fn navigate_to(&mut self, page: WorkspaceViewPage, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
         if page == WorkspaceViewPage::Preview {
             self.flush_pending_now();
             self.trigger_pdf_preview_render(cx);
@@ -400,16 +403,20 @@ impl WorkspaceView {
         page: WorkspaceViewPage,
         cx: &mut Context<Self>,
     ) {
+        self.commit_preview_inline_edit(cx);
         self.flush_pending_now();
         self.active_doc_id = Some(id);
+        self.sync_editor_input_rtl(self.active_doc_is_rtl(), cx);
         self.current_view = page;
         self.refresh_snapshots();
         self.trigger_pdf_preview_render(cx);
     }
 
     pub fn select_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
         self.flush_pending_now();
         self.active_doc_id = Some(id);
+        self.sync_editor_input_rtl(self.active_doc_is_rtl(), cx);
         self.editing_proposal_id = None;
         self.refresh_snapshots();
         self.trigger_pdf_preview_render(cx);
@@ -461,69 +468,42 @@ impl WorkspaceView {
     // -----------------------------------------------------------------------
 
     pub fn open_new_master_dialog(&mut self, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
+        self.new_master_language = CvLanguage::English;
         self.master_title_input.update(cx, |input, cx| {
+            input.set_rtl(false);
             input.set_value("");
             cx.notify();
         });
         self.active_dialog = Some(Dialog::NewMaster);
     }
 
+    pub fn set_new_master_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
+        self.new_master_language = language;
+        self.master_title_input.update(cx, |input, cx| {
+            input.set_rtl(language.is_rtl());
+            cx.notify();
+        });
+    }
+
     pub fn create_master_from_dialog(&mut self, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
+        let language = self.new_master_language;
         let title = self.master_title_input.read(cx).text().trim().to_string();
         let final_title = if title.is_empty() {
-            "Untitled Master CV".to_string()
+            match language {
+                CvLanguage::English => "Untitled Master CV".to_string(),
+                CvLanguage::Arabic => "سيرة ذاتية رئيسية".to_string(),
+            }
         } else {
             title
         };
 
-        let mut pii = self
-            .active_document()
-            .or_else(|| self.documents.first())
-            .map(|d| d.pii_header.clone())
-            .unwrap_or_default();
-        if pii.full_name.trim().is_empty() {
-            pii.full_name = "Your Name".to_string();
+        let mut pii = PiiContactHeader::starter_for_language(language);
+        if let Some(existing) = self.active_document().or_else(|| self.documents.first()) {
+            pii.contact_field_order = existing.pii_header.ordered_contact_fields();
         }
-        let body = crate::contracts::SanitizedCvBody {
-            sections: vec![
-                CvSection {
-                    id: Uuid::new_v4(),
-                    origin_item_id: None,
-                    title: "Professional summary".to_string(),
-                    enabled: true,
-                    kind: SectionKind::Summary {
-                        text: String::new(),
-                    },
-                },
-                CvSection {
-                    id: Uuid::new_v4(),
-                    origin_item_id: None,
-                    title: "Professional experience".to_string(),
-                    enabled: true,
-                    kind: SectionKind::TimelineEntries {
-                        entries: Vec::new(),
-                    },
-                },
-                CvSection {
-                    id: Uuid::new_v4(),
-                    origin_item_id: None,
-                    title: "Education".to_string(),
-                    enabled: true,
-                    kind: SectionKind::TimelineEntries {
-                        entries: Vec::new(),
-                    },
-                },
-                CvSection {
-                    id: Uuid::new_v4(),
-                    origin_item_id: None,
-                    title: "Skills & others".to_string(),
-                    enabled: true,
-                    kind: SectionKind::CategorizedInlineList {
-                        categories: Vec::new(),
-                    },
-                },
-            ],
-        };
+        let body = SanitizedCvBody::starter_for_language(language);
 
         match self
             .services
@@ -532,18 +512,30 @@ impl WorkspaceView {
         {
             Ok(doc) => {
                 let doc_id = doc.id;
+                for sec in &doc.body.sections {
+                    self.expanded_sections.insert(sec.id, true);
+                    if let SectionKind::TimelineEntries { entries } = &sec.kind {
+                        for entry in entries {
+                            self.expanded_entries.insert(entry.id, true);
+                        }
+                    }
+                }
                 self.documents.push(doc);
                 self.active_doc_id = Some(doc_id);
+                self.preview_mode = PreviewMode::Interactive;
+                self.split_preview_open = true;
+                self.sync_editor_input_rtl(language.is_rtl(), cx);
                 self.current_view = WorkspaceViewPage::Editor;
                 self.active_dialog = None;
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
-                self.notify(format!("Master CV \"{final_title}\" created and saved."));
+                self.notify(format!(
+                    "Master CV \"{final_title}\" created — click any text on the page to edit."
+                ));
             }
             Err(err) => {
                 self.notify_error(format!("Failed to create Master CV: {err}"));
             }
         }
     }
-
 }

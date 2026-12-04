@@ -3,8 +3,9 @@
 //! Adapts GPUI's input example into a reusable [`TextInput`] entity with
 //! focus, caret, selection, backspace/delete, arrow/home/end/page-up/page-down/select-all,
 //! copy/cut/paste, mouse selection, placeholder, password masking, read-only mode,
-//! multiline wrapping with vertical scrolling & scrollbar indicator, single-line horizontal
-//! scrolling, `ContentMask` clipping, dynamic dark/light theming, and an on_change callback.
+//! multiline wrapping with vertical scrolling & scrollbar indicator, auto-growing inline
+//! paper mode, single-line horizontal scrolling, `ContentMask` clipping, dynamic dark/light
+//! theming, and an on_change callback.
 //!
 //! The underlying [`TextBuffer`] encapsulates pure editing logic and can be
 //! unit-tested without a window or display server.
@@ -13,12 +14,12 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window, actions, div, fill, point,
-    prelude::*, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Render, Rgba, ScrollDelta,
+    ScrollWheelEvent, ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window, actions,
+    div, fill, point, prelude::*, px, relative, size,
 };
 
 use crate::ui::theme;
@@ -49,6 +50,7 @@ actions!(
         Cut,
         Copy,
         Newline,
+        SoftNewline,
     ]
 );
 
@@ -70,6 +72,7 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("home", Home, Some("TextInput")),
         KeyBinding::new("end", End, Some("TextInput")),
         KeyBinding::new("enter", Newline, Some("TextInput")),
+        KeyBinding::new("shift-enter", SoftNewline, Some("TextInput")),
         KeyBinding::new("cmd-a", SelectAll, Some("TextInput")),
         KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
         KeyBinding::new("cmd-c", Copy, Some("TextInput")),
@@ -79,6 +82,16 @@ pub fn bind_default_keys(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
     ]);
+}
+
+/// Clamps a byte offset to a valid UTF-8 character boundary at or before `offset`.
+/// Prevents multi-byte UTF-8 (e.g. Arabic) slice panics from platform shaping offsets.
+fn clamp_to_char_boundary(s: &str, offset: usize) -> usize {
+    let mut idx = offset.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
 }
 
 // ---------------------------------------------------------------------------
@@ -123,13 +136,13 @@ impl TextBuffer {
     }
 
     pub fn move_to(&mut self, offset: usize) {
-        let clamped = offset.min(self.content.len());
+        let clamped = clamp_to_char_boundary(&self.content, offset);
         self.selected_range = clamped..clamped;
         self.selection_reversed = false;
     }
 
     pub fn select_to(&mut self, offset: usize) {
-        let clamped = offset.min(self.content.len());
+        let clamped = clamp_to_char_boundary(&self.content, offset);
         if self.selection_reversed {
             self.selected_range.start = clamped;
         } else {
@@ -210,8 +223,8 @@ impl TextBuffer {
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, new_text: &str) {
-        let start = range.start.min(self.content.len());
-        let end = range.end.min(self.content.len()).max(start);
+        let start = clamp_to_char_boundary(&self.content, range.start);
+        let end = clamp_to_char_boundary(&self.content, range.end).max(start);
 
         let sanitized = if self.is_multiline {
             new_text.replace("\r\n", "\n").replace('\r', "\n")
@@ -373,6 +386,24 @@ pub(crate) struct VisualLine {
     /// Byte range inside the underlying display text (or original content if unmasked).
     byte_range: Range<usize>,
     shaped: ShapedLine,
+    /// Horizontal left offset applied when painting/hit-testing this line (`> 0` in RTL or centered).
+    align_x: Pixels,
+}
+
+/// Computes the horizontal left offset for centered or right-aligned RTL lines inside `viewport_width`.
+fn compute_line_align_x(
+    rtl: bool,
+    centered: bool,
+    viewport_width: Pixels,
+    line_width: Pixels,
+) -> Pixels {
+    if centered {
+        ((viewport_width - line_width) * 0.5).max(px(0.0))
+    } else if rtl {
+        (viewport_width - line_width).max(px(0.0))
+    } else {
+        px(0.0)
+    }
 }
 
 /// Maps a byte offset in `content` to a byte offset in masked display text (`•` = 3 bytes).
@@ -399,21 +430,31 @@ fn masked_to_content_byte(content: &str, masked_byte: usize) -> usize {
 pub type ChangeCallback =
     Arc<dyn Fn(&str, &mut Window, &mut Context<TextInput>) + Send + Sync + 'static>;
 
-/// Emitted by [`TextInput`] when content changes.
+/// Emitted by [`TextInput`] when content changes or when Enter submits the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextInputEvent {
     Change(String),
+    Submit,
 }
 
 /// A reusable text input field supporting focus, caret, selections, keyboard
 /// navigation, clipboard actions, password masking, read-only mode, multiline
-/// wrapping with vertical scrolling, single-line horizontal scrolling, and callbacks.
+/// wrapping with vertical scrolling or auto-grow, single-line horizontal scrolling,
+/// paper-ink color overrides, and callbacks.
 pub struct TextInput {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) buffer: TextBuffer,
     pub(crate) placeholder: SharedString,
     pub(crate) masked: bool,
     pub(crate) read_only: bool,
+    pub(crate) rtl: bool,
+    pub(crate) centered: bool,
+    pub(crate) auto_grow: bool,
+    pub(crate) inherit_text_style: bool,
+    pub(crate) submit_on_enter: bool,
+    pub(crate) text_color_override: Option<Rgba>,
+    pub(crate) placeholder_color_override: Option<Rgba>,
+    pub(crate) selection_color_override: Option<Rgba>,
     pub(crate) last_lines: Vec<VisualLine>,
     pub(crate) last_line_height: Pixels,
     pub(crate) scroll_x: Pixels,
@@ -437,6 +478,14 @@ impl TextInput {
             placeholder: SharedString::default(),
             masked: false,
             read_only: false,
+            rtl: false,
+            centered: false,
+            auto_grow: false,
+            inherit_text_style: false,
+            submit_on_enter: false,
+            text_color_override: None,
+            placeholder_color_override: None,
+            selection_color_override: None,
             last_lines: Vec::new(),
             last_line_height: px(20.0),
             scroll_x: px(0.0),
@@ -457,9 +506,17 @@ impl TextInput {
         self.last_focused
     }
 
+    pub fn focus(&self, window: &mut Window) {
+        window.focus(&self.focus_handle);
+    }
+
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
     }
 
     pub fn with_content(mut self, content: impl Into<String>) -> Self {
@@ -483,9 +540,75 @@ impl TextInput {
         self
     }
 
+    pub fn set_multiline(&mut self, multiline: bool) {
+        self.buffer.is_multiline = multiline;
+    }
+
     pub fn with_masked(mut self, masked: bool) -> Self {
         self.masked = masked;
         self
+    }
+
+    pub fn with_rtl(mut self, rtl: bool) -> Self {
+        self.rtl = rtl;
+        self
+    }
+
+    pub fn set_rtl(&mut self, rtl: bool) {
+        self.rtl = rtl;
+    }
+
+    pub fn with_centered(mut self, centered: bool) -> Self {
+        self.centered = centered;
+        self
+    }
+
+    pub fn set_centered(&mut self, centered: bool) {
+        self.centered = centered;
+    }
+
+    pub fn with_auto_grow(mut self, auto_grow: bool) -> Self {
+        self.auto_grow = auto_grow;
+        self
+    }
+
+    pub fn set_auto_grow(&mut self, auto_grow: bool) {
+        self.auto_grow = auto_grow;
+    }
+
+    pub fn with_inherit_text_style(mut self, inherit: bool) -> Self {
+        self.inherit_text_style = inherit;
+        self
+    }
+
+    pub fn set_inherit_text_style(&mut self, inherit: bool) {
+        self.inherit_text_style = inherit;
+    }
+
+    pub fn with_submit_on_enter(mut self, submit_on_enter: bool) -> Self {
+        self.submit_on_enter = submit_on_enter;
+        self
+    }
+
+    pub fn set_submit_on_enter(&mut self, submit_on_enter: bool) {
+        self.submit_on_enter = submit_on_enter;
+    }
+
+    pub fn set_paper_colors(
+        &mut self,
+        text: Option<Rgba>,
+        placeholder: Option<Rgba>,
+        selection: Option<Rgba>,
+    ) {
+        self.text_color_override = text;
+        self.placeholder_color_override = placeholder;
+        self.selection_color_override = selection;
+    }
+
+    /// Returns whether visual left/right arrow navigation on the current line should
+    /// follow right-to-left order (Arabic/Hebrew lines).
+    fn cursor_line_is_rtl(&self) -> bool {
+        line_around_offset_is_rtl(&self.buffer.content, self.buffer.cursor_offset(), self.rtl)
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -567,7 +690,7 @@ impl TextInput {
         let cur_x = self
             .last_lines
             .get(cur_row)
-            .map(|l| l.shaped.x_for_index(cur_local))
+            .map(|l| l.align_x + l.shaped.x_for_index(cur_local))
             .unwrap_or(px(0.0));
 
         let last_row = self.last_lines.len().saturating_sub(1);
@@ -581,7 +704,7 @@ impl TextInput {
             }
         } else {
             let visual = &self.last_lines[target_row];
-            let local_idx = visual.shaped.closest_index_for_x(cur_x);
+            let local_idx = visual.shaped.closest_index_for_x(cur_x - visual.align_x);
             let display_byte = visual.byte_range.start + local_idx;
             if self.masked {
                 masked_to_content_byte(&self.buffer.content, display_byte)
@@ -601,13 +724,21 @@ impl TextInput {
     // --- Action handlers ---
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_left(false);
+        if self.cursor_line_is_rtl() {
+            self.buffer.move_right(false);
+        } else {
+            self.buffer.move_left(false);
+        }
         self.pending_scroll_to_cursor = true;
         cx.notify();
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_right(false);
+        if self.cursor_line_is_rtl() {
+            self.buffer.move_left(false);
+        } else {
+            self.buffer.move_right(false);
+        }
         self.pending_scroll_to_cursor = true;
         cx.notify();
     }
@@ -623,13 +754,21 @@ impl TextInput {
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_left(true);
+        if self.cursor_line_is_rtl() {
+            self.buffer.move_right(true);
+        } else {
+            self.buffer.move_left(true);
+        }
         self.pending_scroll_to_cursor = true;
         cx.notify();
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.move_right(true);
+        if self.cursor_line_is_rtl() {
+            self.buffer.move_left(true);
+        } else {
+            self.buffer.move_right(true);
+        }
         self.pending_scroll_to_cursor = true;
         cx.notify();
     }
@@ -687,11 +826,27 @@ impl TextInput {
         if self.read_only {
             return;
         }
+        if !self.buffer.is_multiline || self.submit_on_enter {
+            cx.emit(TextInputEvent::Submit);
+            return;
+        }
+        self.buffer.insert("\n");
+        self.pending_scroll_to_cursor = true;
+        self.notify_change(window, cx);
+        cx.notify();
+    }
+
+    fn soft_newline(&mut self, _: &SoftNewline, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         if self.buffer.is_multiline {
             self.buffer.insert("\n");
             self.pending_scroll_to_cursor = true;
             self.notify_change(window, cx);
             cx.notify();
+        } else {
+            cx.emit(TextInputEvent::Submit);
         }
     }
 
@@ -765,7 +920,7 @@ impl TextInput {
         };
 
         if self.buffer.is_multiline {
-            if self.max_scroll_y > px(0.0) {
+            if !self.auto_grow && self.max_scroll_y > px(0.0) {
                 let next_y = (self.scroll_y - delta_px.y).clamp(px(0.0), self.max_scroll_y);
                 if next_y != self.scroll_y {
                     self.scroll_y = next_y;
@@ -796,6 +951,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.stop_propagation();
         self.is_selecting = true;
         window.focus(&self.focus_handle);
         if !self.last_focused && !self.read_only {
@@ -819,6 +975,7 @@ impl TextInput {
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting {
+            cx.stop_propagation();
             let index = self.index_for_mouse_position(event.position);
             self.buffer.select_to(index);
             self.pending_scroll_to_cursor = true;
@@ -850,7 +1007,7 @@ impl TextInput {
         }
 
         let visual = &self.last_lines[row];
-        let local_x = position.x - bounds.left() + self.scroll_x;
+        let local_x = position.x - bounds.left() - visual.align_x + self.scroll_x;
         let local_idx = visual.shaped.closest_index_for_x(local_x);
         let display_byte = visual.byte_range.start + local_idx;
 
@@ -1023,15 +1180,17 @@ impl EntityInputHandler for TextInput {
         let start_y = bounds.top() + self.last_line_height * (start_row as f32) - self.scroll_y;
         let end_y = bounds.top() + self.last_line_height * (end_row as f32) - self.scroll_y;
 
+        let raw_x1 =
+            start_line.align_x + start_line.shaped.x_for_index(start_local) - self.scroll_x;
+        let raw_x2 = end_line.align_x + end_line.shaped.x_for_index(end_local) - self.scroll_x;
+        let (x1, x2) = if start_row == end_row {
+            (raw_x1.min(raw_x2), raw_x1.max(raw_x2))
+        } else {
+            (raw_x1, raw_x2)
+        };
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + start_line.shaped.x_for_index(start_local) - self.scroll_x,
-                start_y,
-            ),
-            point(
-                bounds.left() + end_line.shaped.x_for_index(end_local) - self.scroll_x,
-                end_y + self.last_line_height,
-            ),
+            point(bounds.left() + x1, start_y),
+            point(bounds.left() + x2, end_y + self.last_line_height),
         ))
     }
 
@@ -1074,6 +1233,67 @@ impl IntoElement for TextElement {
     }
 }
 
+fn contains_rtl_char(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF
+        )
+    })
+}
+
+fn line_around_offset_is_rtl(text: &str, byte_offset: usize, default_rtl: bool) -> bool {
+    let clamped = clamp_to_char_boundary(text, byte_offset);
+    let line_start = text[..clamped].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let line_end = text[clamped..]
+        .find('\n')
+        .map(|p| clamped + p)
+        .unwrap_or(text.len());
+    let line = &text[line_start..line_end];
+    if line.trim().is_empty() {
+        default_rtl
+    } else {
+        contains_rtl_char(line)
+    }
+}
+
+fn find_logical_wrap_split(
+    slice: &str,
+    effective_max: Pixels,
+    font_size: Pixels,
+    base_run: &TextRun,
+    window: &mut Window,
+) -> usize {
+    let boundaries: Vec<usize> = slice
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .collect();
+    let mut lo = 0usize;
+    let mut hi = boundaries.len();
+    let mut best = 0usize;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let end = boundaries[mid];
+        let run = TextRun {
+            len: end,
+            ..base_run.clone()
+        };
+        let shaped = window.text_system().shape_line(
+            SharedString::from(slice[..end].to_string()),
+            font_size,
+            &[run],
+            None,
+        );
+        if shaped.width <= effective_max {
+            best = end;
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    best
+}
+
 /// Splits `text` into wrapped visual lines that fit within `max_width`,
 /// preserving explicit `\n` breaks and word boundaries when possible.
 fn wrap_text_into_visual_lines(
@@ -1081,6 +1301,8 @@ fn wrap_text_into_visual_lines(
     max_width: Pixels,
     font_size: Pixels,
     base_run: &TextRun,
+    rtl: bool,
+    centered: bool,
     window: &mut Window,
 ) -> Vec<VisualLine> {
     let mut lines = Vec::new();
@@ -1101,9 +1323,11 @@ fn wrap_text_into_visual_lines(
                 window
                     .text_system()
                     .shape_line(SharedString::from(""), font_size, &[run], None);
+            let align_x = compute_line_align_x(rtl, centered, effective_max, shaped.width);
             lines.push(VisualLine {
                 byte_range: para_start..para_end,
                 shaped,
+                align_x,
             });
         } else {
             let mut seg_start = para_start;
@@ -1121,14 +1345,24 @@ fn wrap_text_into_visual_lines(
                 );
 
                 if full_shaped.width <= effective_max {
+                    let align_x =
+                        compute_line_align_x(rtl, centered, effective_max, full_shaped.width);
                     lines.push(VisualLine {
                         byte_range: seg_start..para_end,
                         shaped: full_shaped,
+                        align_x,
                     });
                     break;
                 }
 
-                let mut split_rel = full_shaped.closest_index_for_x(effective_max);
+                let mut split_rel = if contains_rtl_char(slice) {
+                    // For RTL/BiDi lines, `closest_index_for_x(effective_max)` inspects visual
+                    // x from the left edge, which corresponds to the logical end of an RTL line.
+                    // Binary-search logical prefixes instead so wrapped rows stay in reading order.
+                    find_logical_wrap_split(slice, effective_max, font_size, base_run, window)
+                } else {
+                    clamp_to_char_boundary(slice, full_shaped.closest_index_for_x(effective_max))
+                };
                 if split_rel == 0 {
                     // Advance at least one character to avoid infinite loop
                     split_rel = slice
@@ -1162,9 +1396,11 @@ fn wrap_text_into_visual_lines(
                     &[seg_run],
                     None,
                 );
+                let align_x = compute_line_align_x(rtl, centered, effective_max, shaped.width);
                 lines.push(VisualLine {
                     byte_range: seg_start..seg_end,
                     shaped,
+                    align_x,
                 });
                 seg_start = seg_end;
             }
@@ -1219,9 +1455,76 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let is_multiline = self.input.read(cx).buffer.is_multiline;
+        let input = self.input.read(cx);
+        let is_multiline = input.buffer.is_multiline;
+        let auto_grow = input.auto_grow;
+
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+
+        if is_multiline && auto_grow {
+            let content = input.buffer.content.clone();
+            let placeholder = input.placeholder.clone();
+            let masked = input.masked;
+            let rtl = input.rtl;
+            let centered = input.centered;
+            let text_override = input.text_color_override;
+            let placeholder_override = input.placeholder_color_override;
+
+            let text_style = window.text_style();
+            let font_size = text_style.font_size.to_pixels(window.rem_size());
+            let line_height = window.line_height();
+            let t = theme::active_theme();
+
+            let (display_string, text_color) = if content.is_empty() {
+                (
+                    placeholder.to_string(),
+                    placeholder_override.unwrap_or(t.muted),
+                )
+            } else if masked {
+                (
+                    "•".repeat(content.chars().count()),
+                    text_override.unwrap_or(t.text),
+                )
+            } else {
+                (content, text_override.unwrap_or(t.text))
+            };
+
+            let base_run = TextRun {
+                len: display_string.len(),
+                font: text_style.font(),
+                color: text_color.into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+
+            let layout_id = window.request_measured_layout(
+                style,
+                move |known_dimensions, available_space, window, _cx| {
+                    let avail_w = known_dimensions
+                        .width
+                        .or(match available_space.width {
+                            AvailableSpace::Definite(w) => Some(w),
+                            _ => None,
+                        })
+                        .unwrap_or(px(320.0));
+                    let lines = wrap_text_into_visual_lines(
+                        &display_string,
+                        avail_w.max(px(40.0)),
+                        font_size,
+                        &base_run,
+                        rtl,
+                        centered,
+                        window,
+                    );
+                    let row_count = lines.len().max(1) as f32;
+                    size(avail_w, line_height * row_count)
+                },
+            );
+            return (layout_id, ());
+        }
+
         if is_multiline {
             style.size.height = relative(1.).into();
         } else {
@@ -1244,7 +1547,13 @@ impl Element for TextElement {
         let selected_range = input.buffer.selected_range.clone();
         let cursor = input.buffer.cursor_offset();
         let is_multiline = input.buffer.is_multiline;
+        let auto_grow = input.auto_grow;
         let masked = input.masked;
+        let rtl = input.rtl;
+        let centered = input.centered;
+        let text_override = input.text_color_override;
+        let placeholder_override = input.placeholder_color_override;
+        let selection_override = input.selection_color_override;
         let placeholder = input.placeholder.clone();
         let marked_range = input.buffer.marked_range.clone();
         let current_scroll_x = input.scroll_x;
@@ -1258,11 +1567,17 @@ impl Element for TextElement {
 
         let is_placeholder = content.is_empty();
         let (display_string, text_color) = if is_placeholder {
-            (placeholder.to_string(), t.muted)
+            (
+                placeholder.to_string(),
+                placeholder_override.unwrap_or(t.muted),
+            )
         } else if masked {
-            ("•".repeat(content.chars().count()), t.text)
+            (
+                "•".repeat(content.chars().count()),
+                text_override.unwrap_or(t.text),
+            )
         } else {
-            (content.clone(), t.text)
+            (content.clone(), text_override.unwrap_or(t.text))
         };
 
         let base_run = TextRun {
@@ -1291,26 +1606,36 @@ impl Element for TextElement {
             selected_range
         };
 
-        let selection_color = t.selection_bg;
+        let selection_color = selection_override.unwrap_or(t.selection_bg);
 
         if is_multiline {
-            // Reserve a few pixels on the right for the vertical scrollbar thumb.
-            let wrap_width = (bounds.size.width - px(10.0)).max(px(40.0));
+            let wrap_width = if auto_grow {
+                bounds.size.width.max(px(40.0))
+            } else {
+                // Reserve a few pixels on the right for the vertical scrollbar thumb.
+                (bounds.size.width - px(10.0)).max(px(40.0))
+            };
             let lines = wrap_text_into_visual_lines(
                 &display_string,
                 wrap_width,
                 font_size,
                 &base_run,
+                rtl,
+                centered,
                 window,
             );
 
             let total_height = line_height * (lines.len() as f32);
             let viewport_height = bounds.size.height.max(line_height);
-            let max_scroll_y = (total_height - viewport_height).max(px(0.0));
+            let max_scroll_y = if auto_grow {
+                px(0.0)
+            } else {
+                (total_height - viewport_height).max(px(0.0))
+            };
             let mut scroll_y = current_scroll_y.clamp(px(0.0), max_scroll_y);
 
             let (cursor_row, cursor_local) = locate_offset_in_lines(&lines, display_cursor);
-            if pending_scroll_to_cursor {
+            if pending_scroll_to_cursor && !auto_grow {
                 let cursor_top = line_height * (cursor_row as f32);
                 let cursor_bottom = cursor_top + line_height;
                 if cursor_top < scroll_y {
@@ -1321,10 +1646,17 @@ impl Element for TextElement {
             }
 
             let (cursor_quad, selections) = if display_sel.is_empty() {
-                let x = lines
-                    .get(cursor_row)
-                    .map(|l| l.shaped.x_for_index(cursor_local))
-                    .unwrap_or(px(0.0));
+                let raw_x = if is_placeholder && centered {
+                    lines.first().map(|l| l.align_x).unwrap_or(wrap_width * 0.5)
+                } else if is_placeholder && rtl {
+                    wrap_width - px(2.0)
+                } else {
+                    lines
+                        .get(cursor_row)
+                        .map(|l| l.align_x + l.shaped.x_for_index(cursor_local))
+                        .unwrap_or(px(0.0))
+                };
+                let x = raw_x.clamp(px(0.0), (bounds.size.width - px(2.0)).max(px(0.0)));
                 let y = bounds.top() + line_height * (cursor_row as f32) - scroll_y;
                 (
                     Some(fill(
@@ -1343,13 +1675,15 @@ impl Element for TextElement {
                     }
                     let sel_l = display_sel.start.max(seg_start) - seg_start;
                     let sel_r = display_sel.end.min(seg_end) - seg_start;
-                    let x1 = line.shaped.x_for_index(sel_l);
-                    let x2 = line.shaped.x_for_index(sel_r);
+                    let raw_x1 = line.align_x + line.shaped.x_for_index(sel_l);
+                    let raw_x2 = line.align_x + line.shaped.x_for_index(sel_r);
+                    let x1 = raw_x1.min(raw_x2);
+                    let x2 = raw_x1.max(raw_x2).max(x1 + px(4.0));
                     let y = bounds.top() + line_height * (row as f32) - scroll_y;
                     quads.push(fill(
                         Bounds::from_corners(
                             point(bounds.left() + x1, y),
-                            point(bounds.left() + x2.max(x1 + px(4.0)), y + line_height),
+                            point(bounds.left() + x2, y + line_height),
                         ),
                         selection_color,
                     ));
@@ -1357,7 +1691,8 @@ impl Element for TextElement {
                 (None, quads)
             };
 
-            let scrollbar_thumb = if max_scroll_y > px(0.0) && total_height > px(0.0) {
+            let scrollbar_thumb = if !auto_grow && max_scroll_y > px(0.0) && total_height > px(0.0)
+            {
                 let ratio = (viewport_height / total_height).clamp(0.12, 1.0);
                 let thumb_h = (viewport_height * ratio).max(px(20.0));
                 let track_h = (viewport_height - thumb_h).max(px(1.0));
@@ -1423,9 +1758,25 @@ impl Element for TextElement {
                 None,
             );
 
-            let cursor_x = shaped.x_for_index(display_cursor);
             let max_w = bounds.size.width.max(px(16.0));
-            let max_scroll_x = (shaped.width - max_w + px(12.0)).max(px(0.0));
+            let content_fit_w = (max_w - px(2.0)).max(px(16.0));
+            let max_scroll_x = if shaped.width <= content_fit_w {
+                px(0.0)
+            } else {
+                (shaped.width - max_w + px(12.0)).max(px(0.0))
+            };
+            let align_x = if max_scroll_x == px(0.0) {
+                compute_line_align_x(rtl, centered, content_fit_w, shaped.width)
+            } else {
+                px(0.0)
+            };
+            let cursor_x = if is_placeholder && centered {
+                align_x
+            } else if is_placeholder && rtl {
+                content_fit_w
+            } else {
+                align_x + shaped.x_for_index(display_cursor)
+            };
             let mut scroll_x = current_scroll_x.clamp(px(0.0), max_scroll_x);
 
             if pending_scroll_to_cursor {
@@ -1437,10 +1788,12 @@ impl Element for TextElement {
             }
 
             let (cursor_quad, selections) = if display_sel.is_empty() {
+                let caret_rel_x =
+                    (cursor_x - scroll_x).clamp(px(0.0), (max_w - px(2.0)).max(px(0.0)));
                 (
                     Some(fill(
                         Bounds::new(
-                            point(bounds.left() + cursor_x - scroll_x, bounds.top()),
+                            point(bounds.left() + caret_rel_x, bounds.top()),
                             size(px(1.5), bounds.bottom() - bounds.top()),
                         ),
                         t.accent_hover,
@@ -1448,12 +1801,14 @@ impl Element for TextElement {
                     Vec::new(),
                 )
             } else {
-                let x1 = (shaped.x_for_index(display_sel.start) - scroll_x).max(px(0.0));
-                let x2 = (shaped.x_for_index(display_sel.end) - scroll_x).min(bounds.size.width);
+                let raw_x1 = align_x + shaped.x_for_index(display_sel.start) - scroll_x;
+                let raw_x2 = align_x + shaped.x_for_index(display_sel.end) - scroll_x;
+                let x1 = raw_x1.min(raw_x2).max(px(0.0));
+                let x2 = raw_x1.max(raw_x2).min(bounds.size.width).max(x1);
                 let quad = fill(
                     Bounds::from_corners(
                         point(bounds.left() + x1, bounds.top()),
-                        point(bounds.left() + x2.max(x1), bounds.bottom()),
+                        point(bounds.left() + x2, bounds.bottom()),
                     ),
                     selection_color,
                 );
@@ -1464,6 +1819,7 @@ impl Element for TextElement {
                 lines: vec![VisualLine {
                     byte_range: 0..display_string.len(),
                     shaped,
+                    align_x,
                 }],
                 line_height,
                 scroll_x,
@@ -1514,12 +1870,15 @@ impl Element for TextElement {
             for (row, line) in lines.iter().enumerate() {
                 let y = bounds.top() + line_height * (row as f32) - scroll_y;
                 if y + line_height >= bounds.top() && y <= bounds.bottom() {
-                    let origin = point(bounds.left() - scroll_x, y);
+                    let origin = point(bounds.left() + line.align_x - scroll_x, y);
                     let _ = line.shaped.paint(origin, line_height, window, cx);
                 }
             }
 
-            if is_focused && !is_read_only && let Some(cursor_quad) = cursor {
+            if is_focused
+                && !is_read_only
+                && let Some(cursor_quad) = cursor
+            {
                 window.paint_quad(cursor_quad);
             }
 
@@ -1570,12 +1929,18 @@ impl Render for TextInput {
             .overflow_hidden()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
-            .text_size(px(13.0))
-            .text_color(t.text);
+            .cursor(CursorStyle::IBeam);
+
+        if !self.inherit_text_style {
+            container = container.text_size(px(13.0)).text_color(t.text);
+        }
 
         if is_multiline {
-            container = container.h_full().items_start().py(px(4.0));
+            if self.auto_grow {
+                container = container.items_start();
+            } else {
+                container = container.h_full().items_start().py(px(4.0));
+            }
         } else {
             container = container.items_center();
         }
@@ -1597,6 +1962,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::soft_newline))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -1721,5 +2087,68 @@ mod tests {
         multi.is_multiline = true;
         multi.insert("line1\nline2");
         assert_eq!(multi.content, "line1\nline2");
+    }
+
+    #[test]
+    fn test_arabic_and_mixed_bidi_editing_is_utf8_safe() {
+        let mut buf = TextBuffer::new("مهندس برمجيات Rust");
+        // Mid-character byte offset must clamp safely without panicking.
+        buf.move_to(1);
+        assert!(buf.content.is_char_boundary(buf.cursor_offset()));
+
+        buf.move_end(false);
+        buf.insert(" أول");
+        assert_eq!(buf.content, "مهندس برمجيات Rust أول");
+
+        // Backspace removes one Arabic scalar value cleanly.
+        assert!(buf.backspace());
+        assert_eq!(buf.content, "مهندس برمجيات Rust أو");
+
+        // Cursor movement left/right stays on UTF-8 char boundaries.
+        buf.move_home(false);
+        buf.move_right(false);
+        assert!(buf.content.is_char_boundary(buf.cursor_offset()));
+        buf.move_right(true);
+        assert!(buf.content.is_char_boundary(buf.selected_range.start));
+        assert!(buf.content.is_char_boundary(buf.selected_range.end));
+
+        // UTF-16 roundtrip for Arabic + Latin text.
+        let end_utf16 = buf.offset_to_utf16(buf.content.len());
+        assert_eq!(buf.offset_from_utf16(end_utf16), buf.content.len());
+    }
+
+    #[test]
+    fn test_rtl_and_centered_line_alignment_and_direction_helpers() {
+        // LTR always aligns at 0px regardless of line width.
+        assert_eq!(
+            compute_line_align_x(false, false, px(300.0), px(80.0)),
+            px(0.0)
+        );
+        // Centered horizontally centers shorter lines and clamps overflowing lines to 0px.
+        assert_eq!(
+            compute_line_align_x(false, true, px(300.0), px(80.0)),
+            px(110.0)
+        );
+        assert_eq!(
+            compute_line_align_x(true, true, px(300.0), px(340.0)),
+            px(0.0)
+        );
+        // RTL right-aligns shorter lines and clamps overflowing lines to 0px.
+        assert_eq!(
+            compute_line_align_x(true, false, px(300.0), px(80.0)),
+            px(220.0)
+        );
+        assert_eq!(
+            compute_line_align_x(true, false, px(300.0), px(340.0)),
+            px(0.0)
+        );
+
+        // Line direction detection checks the active line and falls back to default_rtl when blank.
+        let mixed = "الخبرة المهنية\nRust & TypeScript\n";
+        assert!(line_around_offset_is_rtl(mixed, 0, false));
+        let latin_start = mixed.find("Rust").unwrap();
+        assert!(!line_around_offset_is_rtl(mixed, latin_start, true));
+        assert!(line_around_offset_is_rtl(mixed, mixed.len(), true));
+        assert!(!line_around_offset_is_rtl(mixed, mixed.len(), false));
     }
 }

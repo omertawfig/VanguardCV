@@ -69,6 +69,7 @@ mod tests {
             ..Default::default()
         };
         let body = SanitizedCvBody {
+            language: Default::default(),
             sections: vec![crate::contracts::CvSection {
                 id: uuid::Uuid::new_v4(),
                 origin_item_id: None,

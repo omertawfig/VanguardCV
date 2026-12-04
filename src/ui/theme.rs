@@ -110,7 +110,7 @@ pub struct Theme {
     pub brand_badge_bg: Rgba,
     pub brand_badge_border: Rgba,
     pub brand_badge_accent: Rgba,
-    /// A4 paper preview sheet & ink tokens (always dark-on-white print ink).
+    /// A4 paper preview sheet & ink tokens (always white sheet + print ink in both modes).
     pub paper_bg: Rgba,
     pub paper_text: Rgba,
     pub paper_body: Rgba,
@@ -120,6 +120,22 @@ pub struct Theme {
     pub paper_link: Rgba,
     pub paper_rule: Rgba,
     pub paper_border: Rgba,
+    /// Interactive template slot & action tokens on the white A4 paper sheet.
+    pub paper_slot_hover_bg: Rgba,
+    pub paper_slot_hover_border: Rgba,
+    pub paper_slot_active_bg: Rgba,
+    pub paper_placeholder_ink: Rgba,
+    pub paper_selection_bg: Rgba,
+    pub paper_action_bg: Rgba,
+    pub paper_action_hover_bg: Rgba,
+    pub paper_action_active_bg: Rgba,
+    pub paper_action_border: Rgba,
+    pub paper_action_text: Rgba,
+    pub paper_delete_icon: Rgba,
+    pub paper_delete_hover_bg: Rgba,
+    pub paper_delete_active_bg: Rgba,
+    pub paper_empty_bg: Rgba,
+    pub paper_footer_rule: Rgba,
     pub transparent: Rgba,
 }
 
@@ -172,6 +188,21 @@ impl Theme {
             paper_link: rgb(0x1a4575),
             paper_rule: rgb(0x222222),
             paper_border: rgb(0x3a3a3a),
+            paper_slot_hover_bg: rgba(0x8400100d),
+            paper_slot_hover_border: rgba(0x84001036),
+            paper_slot_active_bg: rgba(0xfff8f9ff),
+            paper_placeholder_ink: rgba(0x8b8b94ff),
+            paper_selection_bg: rgba(0xa3001429),
+            paper_action_bg: rgba(0xf4f4f6ff),
+            paper_action_hover_bg: rgba(0xe9e9eeff),
+            paper_action_active_bg: rgba(0xdcdce6ff),
+            paper_action_border: rgba(0xd8d8dfff),
+            paper_action_text: rgba(0x4b4b54ff),
+            paper_delete_icon: rgba(0x9d9da8ff),
+            paper_delete_hover_bg: rgba(0xffefefff),
+            paper_delete_active_bg: rgba(0xfadcdfff),
+            paper_empty_bg: rgba(0xfafafcff),
+            paper_footer_rule: rgba(0xe8e8eeff),
             transparent: rgba(0x00000000),
         }
     }
@@ -224,6 +255,21 @@ impl Theme {
             paper_link: rgb(0x1a4575),
             paper_rule: rgb(0x222222),
             paper_border: rgb(0xd0d0d0),
+            paper_slot_hover_bg: rgba(0x8400100d),
+            paper_slot_hover_border: rgba(0x84001036),
+            paper_slot_active_bg: rgba(0xfff8f9ff),
+            paper_placeholder_ink: rgba(0x8b8b94ff),
+            paper_selection_bg: rgba(0xa3001429),
+            paper_action_bg: rgba(0xf4f4f6ff),
+            paper_action_hover_bg: rgba(0xe9e9eeff),
+            paper_action_active_bg: rgba(0xdcdce6ff),
+            paper_action_border: rgba(0xd8d8dfff),
+            paper_action_text: rgba(0x4b4b54ff),
+            paper_delete_icon: rgba(0x9d9da8ff),
+            paper_delete_hover_bg: rgba(0xffefefff),
+            paper_delete_active_bg: rgba(0xfadcdfff),
+            paper_empty_bg: rgba(0xfafafcff),
+            paper_footer_rule: rgba(0xe8e8eeff),
             transparent: rgba(0x00000000),
         }
     }
@@ -249,6 +295,26 @@ mod tests {
         let lb = relative_luminance(b);
         let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
         (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[::core::prelude::v1::test]
+    fn paper_sheet_stays_white_across_dark_and_light_modes() {
+        for (name, t) in [("dark", Theme::dark()), ("light", Theme::light())] {
+            assert_eq!(
+                t.paper_bg,
+                rgb(0xffffff),
+                "{name}: CV paper sheet must always remain pure white"
+            );
+            assert!(
+                relative_luminance(t.paper_text) < 0.05,
+                "{name}: CV paper ink must remain dark print ink on white paper"
+            );
+            assert_eq!(
+                t.paper_slot_active_bg,
+                rgba(0xfff8f9ff),
+                "{name}: active inline paper slot background must stay light print tint"
+            );
+        }
     }
 
     #[::core::prelude::v1::test]

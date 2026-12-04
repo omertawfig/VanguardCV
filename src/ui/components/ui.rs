@@ -1,5 +1,7 @@
+use std::rc::Rc;
+
 use crate::ui::text_input::TextInput;
-use crate::ui::theme::{self, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_LG, TEXT_SM, Theme};
+use crate::ui::theme::{self, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XS, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -42,6 +44,7 @@ pub enum IconName {
     Shield,
     Settings,
     Chevron,
+    ChevronLeft,
     Arrow,
     ArrowLeft,
     Branch,
@@ -78,6 +81,7 @@ impl IconName {
             IconName::Shield => "icons/shield.svg",
             IconName::Settings => "icons/settings.svg",
             IconName::Chevron => "icons/chevron.svg",
+            IconName::ChevronLeft => "icons/chevron_left.svg",
             IconName::Arrow => "icons/arrow.svg",
             IconName::ArrowLeft => "icons/arrow_left.svg",
             IconName::Branch => "icons/branch.svg",
@@ -184,8 +188,8 @@ pub fn render_button(
             }
             ButtonVariant::Ghost => {
                 el = el
-                    .bg(gpui::transparent_black())
-                    .border_color(gpui::transparent_black())
+                    .bg(theme.transparent)
+                    .border_color(theme.transparent)
                     .text_color(text_color)
                     .hover(|s| s.bg(theme.hover).text_color(theme.text))
                     .active(|s| s.bg(theme.surface_soft).opacity(0.85));
@@ -279,6 +283,147 @@ pub fn render_danger_icon_button(
             .on_click(on_click)
             .child(render_icon(icon, 15.0, theme.muted))
     }
+}
+
+/// Density scale for [`render_segmented_switch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentedSize {
+    /// Inline badge-density bar (`20px` segment height, `11px` text).
+    ExtraSmall,
+    /// Compact pane toolbar bar (`24px` segment height, `11px` text).
+    Small,
+    /// Standard toolbar bar (`28px` segment height, `12px` text).
+    Medium,
+    /// Full-width equal-segment modal selector (`30px` segment height, `12px` text).
+    LargeEqual,
+}
+
+/// Option descriptor for [`render_segmented_switch`].
+pub struct SegmentedOption<V> {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub value: V,
+}
+
+impl<V> SegmentedOption<V> {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, value: V) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            value,
+        }
+    }
+}
+
+/// Renders a unified segmented switch bar (`inner_radius = outer_radius - padding`)
+/// using `Theme` tokens with zero raw color literals.
+pub fn render_segmented_switch<E, V>(
+    options: impl IntoIterator<Item = SegmentedOption<V>>,
+    active_value: V,
+    size: SegmentedSize,
+    theme: &Theme,
+    cx: &mut Context<E>,
+    on_select: impl Fn(&mut E, V, &mut Window, &mut Context<E>) + 'static,
+) -> Div
+where
+    E: 'static,
+    V: Copy + PartialEq + 'static,
+{
+    let (seg_h, seg_px, font_px, outer_pad, gap_px, equal_width, inactive_fg) = match size {
+        SegmentedSize::ExtraSmall => (20.0, 7.0, TEXT_XS, 2.0, 2.0, false, theme.muted),
+        SegmentedSize::Small => (24.0, 7.0, TEXT_XS, 2.0, 2.0, false, theme.muted),
+        SegmentedSize::Medium => (28.0, 9.5, TEXT_SM, 2.0, 2.0, false, theme.muted),
+        SegmentedSize::LargeEqual => (30.0, 10.0, TEXT_SM, 3.0, 6.0, true, theme.secondary),
+    };
+    let on_select = Rc::new(on_select);
+    let hover_bg = theme.hover;
+    let hover_fg = theme.text;
+    let active_press_bg = theme.surface_elevated;
+
+    div()
+        .flex_shrink_0()
+        .when(equal_width, |el| el.w_full())
+        .flex()
+        .items_center()
+        .gap(px(gap_px))
+        .p(px(outer_pad))
+        .rounded(px(RADIUS_MD))
+        .bg(theme.input)
+        .border_1()
+        .border_color(theme.border_soft)
+        .children(options.into_iter().map(|opt| {
+            let is_active = opt.value == active_value;
+            let val = opt.value;
+            let cb = Rc::clone(&on_select);
+            div()
+                .id(el_id(opt.id))
+                .when(equal_width, |el| el.flex_1())
+                .cursor_pointer()
+                .px(px(seg_px))
+                .h(px(seg_h))
+                .rounded(px(RADIUS_SM))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(font_px))
+                .font_weight(if is_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .bg(if is_active {
+                    theme.surface
+                } else {
+                    theme.transparent
+                })
+                .text_color(if is_active { theme.text } else { inactive_fg })
+                .when(is_active, |el| el.border_1().border_color(theme.border))
+                .when(!is_active, |el| {
+                    el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                })
+                .active(move |s| s.bg(active_press_bg))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cb(this, val, window, cx);
+                }))
+                .child(opt.label)
+        }))
+}
+
+/// Shape variant for [`render_pill_badge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BadgeShape {
+    /// Compact `4px`-rounded metadata badge (e.g., line role tags, section kind).
+    Tag,
+    /// Fully rounded pill indicator (e.g., provider/update status badges).
+    Pill,
+}
+
+/// Renders a compact read-only metadata or status badge.
+pub fn render_pill_badge(
+    label: impl Into<SharedString>,
+    shape: BadgeShape,
+    bg: Rgba,
+    fg: Rgba,
+    border: Rgba,
+) -> Div {
+    let (pad_x, pad_y) = match shape {
+        BadgeShape::Tag => (6.0, 1.5),
+        BadgeShape::Pill => (9.0, 2.5),
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(pad_x))
+        .py(px(pad_y))
+        .when(shape == BadgeShape::Tag, |el| el.rounded(px(RADIUS_SM)))
+        .when(shape == BadgeShape::Pill, |el| el.rounded_full())
+        .whitespace_nowrap()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(px(TEXT_XS))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .child(label.into())
 }
 
 /// Renders a toggle switch with a >= 24px vertical click target and hover/press cues.

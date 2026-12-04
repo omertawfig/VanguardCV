@@ -92,6 +92,7 @@ impl Render for WorkspaceView {
             }))
             .on_action(cx.listener(|this, _: &ExportPdfShortcut, _window, cx| {
                 if this.active_dialog.is_none() {
+                    this.commit_preview_inline_edit(cx);
                     this.open_export_dialog();
                     cx.notify();
                 }
@@ -125,6 +126,8 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &CloseModal, _window, cx| {
                 if this.active_dialog.is_some() {
                     this.close_dialog();
+                    cx.notify();
+                } else if this.cancel_or_commit_preview_inline_edit(cx) {
                     cx.notify();
                 }
             }))
@@ -652,6 +655,13 @@ pub fn drag_item_index_pair_in_doc(
             |f| f.id == *from_id,
             |f| f.id == *to_id,
         ),
+        (
+            EditorDragKind::ContactField { field: from_field },
+            EditorDragKind::ContactField { field: to_field },
+        ) => {
+            let ordered = doc.pii_header.ordered_contact_fields();
+            index_pair_by_id(&ordered, |f| f == from_field, |f| f == to_field)
+        }
         _ => drag_item_index_pair(&doc.body, dragged, target),
     }
 }
@@ -681,6 +691,17 @@ pub fn reorder_item_in_doc(
             |f| f.id == *from_id,
             |f| f.id == *to_id,
         ),
+        (
+            EditorDragKind::ContactField { field: from_field },
+            EditorDragKind::ContactField { field: to_field },
+        ) => {
+            doc.pii_header.normalize_contact_field_order();
+            move_by_id(
+                &mut doc.pii_header.contact_field_order,
+                |f| f == from_field,
+                |f| f == to_field,
+            )
+        }
         _ => reorder_item_in_body(&mut doc.body, dragged, target),
     }
 }
@@ -712,6 +733,7 @@ pub fn drag_kind_gap_px(kind: &EditorDragKind) -> f32 {
         EditorDragKind::SkillCategory { .. } => 10.0,
         EditorDragKind::Bullet { .. } => 3.0,
         EditorDragKind::SocialLink { .. } | EditorDragKind::CustomHeaderField { .. } => 8.0,
+        EditorDragKind::ContactField { .. } => 6.0,
     }
 }
 
@@ -789,6 +811,18 @@ pub fn displaced_item_ids_in_doc(
             EditorDragKind::CustomHeaderField { field_id: from_id },
             EditorDragKind::CustomHeaderField { field_id: to_id },
         ) => displaced_ids_by_id(&doc.pii_header.custom_fields, *from_id, *to_id, |f| f.id),
+        (
+            EditorDragKind::ContactField { field: from_field },
+            EditorDragKind::ContactField { field: to_field },
+        ) => {
+            let ordered = doc.pii_header.ordered_contact_fields();
+            displaced_ids_by_id(
+                &ordered,
+                from_field.stable_drag_id(),
+                to_field.stable_drag_id(),
+                |f| f.stable_drag_id(),
+            )
+        }
         _ => None,
     }
 }

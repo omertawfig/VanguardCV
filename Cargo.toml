@@ -5,7 +5,7 @@ ui = []
 
 [package]
 name = "vanguard-cv"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 rust-version = "1.90"
 authors = ["Omer Tawfig"]
@@ -110,3 +110,9 @@ ring = "0.17"
 
 [profile.dev]
 debug = 1
+
+# Local RTL/BiDi fix for gpui 0.2.2 (DirectWrite DrawGlyphRun bidiLevel & baselineOriginX,
+# LineLayout RTL caret/hit-testing, BiDi decoration runs, and logical RTL word wrapping).
+# Remove once an official crates.io gpui release includes zed-industries/zed#31102 fixes.
+[patch.crates-io]
+gpui = { path = "patches/gpui" }

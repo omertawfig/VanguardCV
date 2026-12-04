@@ -819,7 +819,9 @@ impl WorkspaceView {
         self.update_status = UpdateStatus::Idle;
         self.update_release = None;
         self.update_downloaded = None;
-        self.update_error = None;
+        self.skipped_update_version = None;
+        self.update_install_after_download = false;
+        self.update_install_launched = false;
         self.import_draft = None;
         self.import_loading = false;
 

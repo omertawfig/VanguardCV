@@ -7,7 +7,8 @@
 //! - Verifies Windows PE magic (`MZ`) and cryptographic SHA-256 digest against
 //!   the release's `SHA256SUMS.txt` asset before allowing installation.
 //! - Launches the verified Inno Setup installer cleanly with `/SILENT` flags so
-//!   it replaces the app and relaunches the updated version automatically.
+//!   it replaces the app and relaunches the updated version on explicit install,
+//!   or silently installs without relaunching when triggered on app close.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -126,7 +127,7 @@ pub struct DownloadedUpdate {
     pub checksum_verified: bool,
 }
 
-/// High-level UI state machine for the Settings update card.
+/// High-level UI state machine for the sidebar update notification and Settings card.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UpdateStatus {
     #[default]
@@ -138,6 +139,80 @@ pub enum UpdateStatus {
     ReadyToInstall,
     Installing,
     Error(String),
+}
+
+/// How the Windows Inno Setup installer should behave when launched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallerLaunchMode {
+    /// User clicked Install directly: show compact progress bar and relaunch VanguardCV.
+    InteractiveRestart,
+    /// Auto-update install triggered when the user closes VanguardCV: install silently
+    /// in the background without popping VanguardCV back open afterward.
+    SilentOnClose,
+}
+
+/// Returns the Inno Setup command-line switches for `mode`.
+pub fn installer_args(mode: InstallerLaunchMode) -> &'static [&'static str] {
+    match mode {
+        InstallerLaunchMode::InteractiveRestart => {
+            &["/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART", "/SP-"]
+        }
+        InstallerLaunchMode::SilentOnClose => &[
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/CLOSEAPPLICATIONS",
+            "/NORESTART",
+            "/SP-",
+            "/NORELAUNCH=1",
+        ],
+    }
+}
+
+/// Returns `true` when `release_version` matches the user's persisted skipped version.
+pub fn is_version_skipped(release_version: Option<&str>, skipped_version: Option<&str>) -> bool {
+    match (release_version, skipped_version) {
+        (Some(rel), Some(skipped)) => {
+            let rel = rel.trim().trim_start_matches(['v', 'V']);
+            let skipped = skipped.trim().trim_start_matches(['v', 'V']);
+            !rel.is_empty() && rel == skipped
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` when the sidebar update notification should be shown.
+///
+/// - Shown for `Downloading`, `ReadyToInstall`, and `Installing` (including background
+///   downloads when auto-update is enabled).
+/// - Shown for `Available` unless the user explicitly skipped that release version.
+/// - Hidden for `Idle`, `Checking`, `UpToDate`, and `Error`.
+pub fn should_show_update_banner(
+    status: &UpdateStatus,
+    release_version: Option<&str>,
+    skipped_version: Option<&str>,
+) -> bool {
+    match status {
+        UpdateStatus::Available => !is_version_skipped(release_version, skipped_version),
+        UpdateStatus::Downloading | UpdateStatus::ReadyToInstall | UpdateStatus::Installing => true,
+        UpdateStatus::Idle
+        | UpdateStatus::Checking
+        | UpdateStatus::UpToDate
+        | UpdateStatus::Error(_) => false,
+    }
+}
+
+/// Returns `true` when closing the application should automatically launch the
+/// already-downloaded and verified update installer (VS Code-style install-on-close).
+pub fn should_install_on_close(
+    auto_update_enabled: bool,
+    status: &UpdateStatus,
+    downloaded: Option<&DownloadedUpdate>,
+    already_launched: bool,
+) -> bool {
+    auto_update_enabled
+        && !already_launched
+        && matches!(status, UpdateStatus::ReadyToInstall)
+        && downloaded.is_some_and(|dl| dl.installer_path.is_file())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -201,10 +276,7 @@ fn select_checksums_asset(assets: &[GithubAssetWire]) -> Option<&GithubAssetWire
 }
 
 /// Checks the configured GitHub Releases endpoint for a newer stable Windows release.
-pub async fn check_for_updates(
-    api_url: &str,
-    current_version: &str,
-) -> Result<UpdateCheckOutcome> {
+pub async fn check_for_updates(api_url: &str, current_version: &str) -> Result<UpdateCheckOutcome> {
     let http = build_http_client(20)?;
     let resp = http
         .get(api_url)
@@ -270,11 +342,7 @@ pub async fn check_for_updates(
         .map(|a| a.browser_download_url.trim().to_string())
         .filter(|u| !u.is_empty());
 
-    let release_notes = wire
-        .body
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let release_notes = wire.body.unwrap_or_default().trim().to_string();
 
     let html_url = wire
         .html_url
@@ -354,7 +422,12 @@ pub async fn download_and_verify_installer(
 ) -> Result<DownloadedUpdate> {
     tokio::fs::create_dir_all(target_dir)
         .await
-        .with_context(|| format!("failed to create update staging dir {}", target_dir.display()))?;
+        .with_context(|| {
+            format!(
+                "failed to create update staging dir {}",
+                target_dir.display()
+            )
+        })?;
 
     let http = build_http_client(300)?;
 
@@ -486,10 +559,10 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Launches the verified Windows Inno Setup installer in quiet update mode so
-/// it replaces the running binary once VanguardCV exits and relaunches the app.
+/// Launches the verified Windows Inno Setup installer according to `mode` so
+/// it replaces the running binary once VanguardCV exits.
 #[cfg(target_os = "windows")]
-pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
+pub fn launch_windows_installer(installer_path: &Path, mode: InstallerLaunchMode) -> Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
@@ -506,12 +579,7 @@ pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     Command::new(installer_path)
-        .args([
-            "/SILENT",
-            "/CLOSEAPPLICATIONS",
-            "/NORESTART",
-            "/SP-",
-        ])
+        .args(installer_args(mode))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -523,7 +591,7 @@ pub fn launch_windows_installer(installer_path: &Path) -> Result<()> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn launch_windows_installer(_installer_path: &Path) -> Result<()> {
+pub fn launch_windows_installer(_installer_path: &Path, _mode: InstallerLaunchMode) -> Result<()> {
     bail!("In-app installer execution is currently supported on Windows releases only.")
 }
 
@@ -568,6 +636,142 @@ mod tests {
             Some(digest)
         );
         assert_eq!(parse_sha256_for_asset(&text, "missing.exe"), None);
+    }
+
+    #[test]
+    fn installer_launch_modes_select_expected_inno_setup_switches() {
+        let interactive = installer_args(InstallerLaunchMode::InteractiveRestart);
+        assert!(interactive.contains(&"/SILENT"));
+        assert!(interactive.contains(&"/CLOSEAPPLICATIONS"));
+        assert!(!interactive.contains(&"/NORELAUNCH=1"));
+
+        let on_close = installer_args(InstallerLaunchMode::SilentOnClose);
+        assert!(on_close.contains(&"/VERYSILENT"));
+        assert!(on_close.contains(&"/SUPPRESSMSGBOXES"));
+        assert!(on_close.contains(&"/CLOSEAPPLICATIONS"));
+        assert!(on_close.contains(&"/NORELAUNCH=1"));
+    }
+
+    #[test]
+    fn sidebar_update_banner_visibility_respects_status_and_skipped_version() {
+        assert!(!should_show_update_banner(&UpdateStatus::Idle, None, None));
+        assert!(!should_show_update_banner(
+            &UpdateStatus::Checking,
+            None,
+            None
+        ));
+        assert!(!should_show_update_banner(
+            &UpdateStatus::UpToDate,
+            None,
+            None
+        ));
+        assert!(!should_show_update_banner(
+            &UpdateStatus::Error("network".to_string()),
+            Some("0.0.5"),
+            None
+        ));
+
+        // Available update shows unless that exact version was skipped.
+        assert!(should_show_update_banner(
+            &UpdateStatus::Available,
+            Some("0.0.5"),
+            None
+        ));
+        assert!(!should_show_update_banner(
+            &UpdateStatus::Available,
+            Some("0.0.5"),
+            Some("0.0.5")
+        ));
+        assert!(!should_show_update_banner(
+            &UpdateStatus::Available,
+            Some("v0.0.5"),
+            Some("0.0.5")
+        ));
+        // A newer release re-enables the notification even if an older version was skipped.
+        assert!(should_show_update_banner(
+            &UpdateStatus::Available,
+            Some("0.0.6"),
+            Some("0.0.5")
+        ));
+
+        // Downloading, ReadyToInstall, and Installing always show in the sidebar.
+        assert!(should_show_update_banner(
+            &UpdateStatus::Downloading,
+            Some("0.0.5"),
+            Some("0.0.5")
+        ));
+        assert!(should_show_update_banner(
+            &UpdateStatus::ReadyToInstall,
+            Some("0.0.5"),
+            Some("0.0.5")
+        ));
+        assert!(should_show_update_banner(
+            &UpdateStatus::Installing,
+            Some("0.0.5"),
+            None
+        ));
+    }
+
+    #[test]
+    fn install_on_close_triggers_only_when_auto_update_enabled_and_verified_installer_ready() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let installer_path = tmp.path().join("VanguardCV-Setup-0.0.5-x64.exe");
+        std::fs::write(&installer_path, b"MZfake").expect("write installer");
+        let dl = DownloadedUpdate {
+            version: "0.0.5".to_string(),
+            installer_path: installer_path.clone(),
+            sha256_hex: "a".repeat(64),
+            size_bytes: 6,
+            checksum_verified: true,
+        };
+
+        assert!(should_install_on_close(
+            true,
+            &UpdateStatus::ReadyToInstall,
+            Some(&dl),
+            false
+        ));
+        // Disabled auto-update must NOT install on close.
+        assert!(!should_install_on_close(
+            false,
+            &UpdateStatus::ReadyToInstall,
+            Some(&dl),
+            false
+        ));
+        // Already launched (e.g. user clicked Install) must NOT double-launch.
+        assert!(!should_install_on_close(
+            true,
+            &UpdateStatus::ReadyToInstall,
+            Some(&dl),
+            true
+        ));
+        // In-progress download or non-ready states must NOT launch.
+        assert!(!should_install_on_close(
+            true,
+            &UpdateStatus::Downloading,
+            Some(&dl),
+            false
+        ));
+        assert!(!should_install_on_close(
+            true,
+            &UpdateStatus::Available,
+            Some(&dl),
+            false
+        ));
+        assert!(!should_install_on_close(
+            true,
+            &UpdateStatus::ReadyToInstall,
+            None,
+            false
+        ));
+        // Missing installer file on disk must NOT launch.
+        std::fs::remove_file(&installer_path).expect("remove installer");
+        assert!(!should_install_on_close(
+            true,
+            &UpdateStatus::ReadyToInstall,
+            Some(&dl),
+            false
+        ));
     }
 
     #[tokio::test]

@@ -2,8 +2,8 @@
 //!
 //! Reads `word/document.xml` (and `word/styles.xml` when present) from a `.docx`
 //! ZIP archive using `zip` + `roxmltree`, preserving paragraph order, tables,
-//! heading styles, bold runs, list items (`w:numPr`), font sizes, and bottom
-//! paragraph borders (commonly used for section dividers in resumes).
+//! heading styles (English and Arabic), bold runs (`w:b` / `w:bCs`), list items
+//! (`w:numPr`), font sizes (`w:sz` / `w:szCs`), and bottom paragraph borders.
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
@@ -28,8 +28,8 @@ pub fn extract_docx_lines(bytes: &[u8]) -> Result<Vec<ExtractedLine>> {
     let document_xml = read_zip_entry_utf8(&mut archive, "word/document.xml")?
         .context("Invalid .docx file: missing word/document.xml")?;
 
-    let xml = Document::parse(&document_xml)
-        .context("Failed to parse XML inside word/document.xml")?;
+    let xml =
+        Document::parse(&document_xml).context("Failed to parse XML inside word/document.xml")?;
 
     let body = xml
         .descendants()
@@ -67,7 +67,10 @@ pub fn extract_docx_lines(bytes: &[u8]) -> Result<Vec<ExtractedLine>> {
     Ok(out)
 }
 
-fn read_zip_entry_utf8(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Option<String>> {
+fn read_zip_entry_utf8(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<Option<String>> {
     let file = match archive.by_name(name) {
         Ok(f) => f,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
@@ -93,7 +96,7 @@ fn read_zip_entry_utf8(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> R
 }
 
 /// Inspects `word/styles.xml` for style IDs whose display name or outline level
-/// indicates a heading (e.g. `Heading1`, `SectionHeader`, `Title`).
+/// indicates a heading (e.g. `Heading1`, `SectionHeader`, `Title`, `عنوان`).
 fn read_heading_style_ids(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashSet<String> {
     let mut ids = HashSet::new();
     let Ok(Some(xml_str)) = read_zip_entry_utf8(archive, "word/styles.xml") else {
@@ -115,17 +118,18 @@ fn read_heading_style_ids(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashSet<St
             .children()
             .find(|n| n.is_element() && n.tag_name().name() == "name")
             .and_then(|n| attr_by_local_name(n, "val"))
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            .unwrap_or("");
+        let lower_name = name_val.to_ascii_lowercase();
         let has_outline_lvl = style
             .descendants()
             .any(|n| n.is_element() && n.tag_name().name() == "outlineLvl");
 
         if has_outline_lvl
             || lower_id.contains("heading")
-            || name_val.contains("heading")
+            || lower_name.contains("heading")
             || lower_id.contains("section")
-            || name_val.contains("section")
+            || lower_name.contains("section")
+            || name_val.contains("عنوان")
         {
             ids.insert(style_id.to_string());
         }
@@ -239,6 +243,7 @@ fn extract_paragraph(
                 || lower.starts_with("heading")
                 || lower.contains("section")
                 || lower == "title"
+                || val.contains("عنوان")
             {
                 is_heading = true;
             }
@@ -325,8 +330,7 @@ fn extract_paragraph(
                             seg.bold_chars += non_ws;
                         }
                         if let Some(sz) = run_size {
-                            seg.max_font_pt =
-                                Some(seg.max_font_pt.map_or(sz, |cur| cur.max(sz)));
+                            seg.max_font_pt = Some(seg.max_font_pt.map_or(sz, |cur| cur.max(sz)));
                         }
                     }
                 }
@@ -374,25 +378,35 @@ fn extract_paragraph(
 }
 
 fn is_rpr_bold(rpr: Node<'_, '_>) -> bool {
-    let Some(b) = rpr
+    let mut found_enabled = false;
+    for b in rpr
         .children()
-        .find(|n| n.is_element() && (n.tag_name().name() == "b" || n.tag_name().name() == "bCs"))
-    else {
-        return false;
-    };
-    match attr_by_local_name(b, "val") {
-        Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off"),
-        None => true,
+        .filter(|n| n.is_element() && (n.tag_name().name() == "b" || n.tag_name().name() == "bCs"))
+    {
+        let enabled = match attr_by_local_name(b, "val") {
+            Some(v) => !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "off"),
+            None => true,
+        };
+        if enabled {
+            found_enabled = true;
+        }
     }
+    found_enabled
 }
 
 fn rpr_font_size_pt(rpr: Node<'_, '_>) -> Option<f32> {
-    let sz = rpr
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "sz")?;
-    let val = attr_by_local_name(sz, "val")?;
-    let half_pts = val.parse::<f32>().ok()?;
-    Some(half_pts / 2.0)
+    let mut max_pt: Option<f32> = None;
+    for sz in rpr.children().filter(|n| {
+        n.is_element() && (n.tag_name().name() == "sz" || n.tag_name().name() == "szCs")
+    }) {
+        if let Some(val) = attr_by_local_name(sz, "val")
+            && let Ok(half_pts) = val.parse::<f32>()
+        {
+            let pt = half_pts / 2.0;
+            max_pt = Some(max_pt.map_or(pt, |cur| cur.max(pt)));
+        }
+    }
+    max_pt
 }
 
 fn attr_by_local_name<'a>(node: Node<'a, 'a>, local_name: &str) -> Option<&'a str> {

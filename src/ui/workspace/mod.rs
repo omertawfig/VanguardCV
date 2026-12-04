@@ -10,6 +10,7 @@
 //! 5. Personal info (Segregated Zero-Trust local PII contact header & payload inspector)
 //! 6. Settings (Dark/Light theme, Sign in with ChatGPT & model picker, DB backup/JSON/snapshots)
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,11 +25,11 @@ use uuid::Uuid;
 
 use crate::contracts::{
     AiConfig, AiEvent, AiProposal, AiProviderKind, AtsScore, BulletItem, CHATGPT_API_BASE_URL,
-    CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, CustomHeaderField, SanitizedCvBody, CvDocument, CvSection,
-    DEFAULT_CHATGPT_MODEL, DEFAULT_GEMINI_MODEL, DocumentId, GEMINI_API_BASE_URL,
-    GEMINI_API_KEY_URL, InlineRewriteRequest, ItemId, JobContext, ModelInfo, RenderedPage,
-    SectionKind, Services, SkillCategoryItem, SkillManifest, SnapshotSummary, SocialLink,
-    TimelineEntry, VariationRequest, settings_keys,
+    CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, ContactFieldKey, CustomHeaderField, CvDocument,
+    CvLanguage, CvSection, DEFAULT_CHATGPT_MODEL, DEFAULT_GEMINI_MODEL, DocumentId,
+    GEMINI_API_BASE_URL, GEMINI_API_KEY_URL, InlineRewriteRequest, ItemId, JobContext, ModelInfo,
+    PiiContactHeader, RenderedPage, SanitizedCvBody, SectionKind, Services, SkillCategoryItem,
+    SkillManifest, SnapshotSummary, SocialLink, TimelineEntry, VariationRequest, settings_keys,
 };
 use crate::credentials;
 use crate::db::archive;
@@ -36,17 +37,17 @@ use crate::db::lineage_diff::{self, ItemDiff};
 use crate::db::snapshots;
 use crate::db::sync::DebouncedSaver;
 use crate::importer::{ImportDraft, ImportLineRole, ImportSectionKind};
+use crate::jobs::{
+    CvSearchSource, FreehireProvider, JobDiscoveryCache, JobFilters, JobListing, JobProvider,
+    MAX_PAGE_NUMBER, MAX_PAGE_SIZE, SearchProfile, compute_cv_content_hash,
+    extract_fallback_profiles, generate_search_profiles_with_ai, normalize_country_code,
+};
 use crate::pdf::exporter;
-use crate::ui::components::ui::{tooltip_view,
-    ButtonVariant, IconName, el_id, render_button, render_icon, render_icon_button,
+use crate::ui::components::ui::{
+    ButtonVariant, IconName, el_id, render_button, render_icon, render_icon_button, tooltip_view,
 };
 use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::{self, Theme, ThemeMode};
-use crate::jobs::{
-    CvSearchSource, FreehireProvider, JobDiscoveryCache, JobFilters, JobListing, JobProvider,
-    MAX_PAGE_NUMBER, MAX_PAGE_SIZE, SearchProfile, compute_cv_content_hash, extract_fallback_profiles,
-    generate_search_profiles_with_ai, normalize_country_code,
-};
 use crate::ui::views::editor::render_editor_view;
 use crate::ui::views::jobs::render_jobs_view;
 use crate::ui::views::library::render_library_view;
@@ -57,8 +58,8 @@ use crate::ui::views::privacy::render_privacy_view;
 use crate::ui::views::settings::render_settings_view;
 use crate::ui::views::skills::render_skills_view;
 use crate::updater::{
-    self, CURRENT_VERSION, DownloadedUpdate, LATEST_RELEASE_API_URL, RELEASES_PAGE_URL,
-    UpdateCheckOutcome, UpdateReleaseInfo, UpdateStatus,
+    self, CURRENT_VERSION, DownloadedUpdate, InstallerLaunchMode, LATEST_RELEASE_API_URL,
+    RELEASES_PAGE_URL, UpdateCheckOutcome, UpdateReleaseInfo, UpdateStatus,
 };
 
 gpui::actions!(
@@ -231,12 +232,20 @@ impl UiProposal {
                     original: format!(
                         "{} ({})",
                         label,
-                        if *enabled { "Hidden from PDF" } else { "Included in PDF" }
+                        if *enabled {
+                            "Hidden from PDF"
+                        } else {
+                            "Included in PDF"
+                        }
                     ),
                     proposed: format!(
                         "{} ({})",
                         label,
-                        if *enabled { "Included in PDF" } else { "Hidden from PDF" }
+                        if *enabled {
+                            "Included in PDF"
+                        } else {
+                            "Hidden from PDF"
+                        }
                     ),
                     rationale: reason.clone(),
                     proposal: p.clone(),
@@ -244,10 +253,7 @@ impl UiProposal {
                     is_edited: false,
                 }
             }
-            AiProposal::SkillReorder {
-                category_id,
-                items,
-            } => {
+            AiProposal::SkillReorder { category_id, items } => {
                 let current_items = find_skill_category(doc, *category_id)
                     .map(|c| c.joined_items())
                     .unwrap_or_default();
@@ -348,10 +354,10 @@ fn proposal_pii_warning(p: &AiProposal) -> Option<String> {
 
 fn find_skill_category(doc: &CvDocument, category_id: ItemId) -> Option<&SkillCategoryItem> {
     for sec in &doc.body.sections {
-        if let SectionKind::CategorizedInlineList { categories } = &sec.kind {
-            if let Some(cat) = categories.iter().find(|c| c.id == category_id) {
-                return Some(cat);
-            }
+        if let SectionKind::CategorizedInlineList { categories } = &sec.kind
+            && let Some(cat) = categories.iter().find(|c| c.id == category_id)
+        {
+            return Some(cat);
         }
     }
     None
@@ -438,6 +444,9 @@ pub enum EditorDragKind {
     },
     CustomHeaderField {
         field_id: ItemId,
+    },
+    ContactField {
+        field: ContactFieldKey,
     },
 }
 
@@ -526,8 +535,7 @@ impl Render for DragGhostView {
             )
             .with_animation(
                 "drag-ghost-pickup",
-                Animation::new(Duration::from_millis(120))
-                    .with_easing(|x| 1.0 - (1.0 - x).powi(3)),
+                Animation::new(Duration::from_millis(120)).with_easing(|x| 1.0 - (1.0 - x).powi(3)),
                 |el, delta| el.opacity(0.76 + delta * 0.21).top(px((1.0 - delta) * 3.0)),
             )
     }
@@ -538,6 +546,13 @@ pub struct PreviewPanState {
     pub is_split: bool,
     pub start_mouse: Point<Pixels>,
     pub start_offset: Point<Pixels>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CachedPayloadPreview {
+    pub fingerprint: u64,
+    pub pretty_json: String,
+    pub redaction_count: usize,
 }
 
 pub struct WorkspaceView {
@@ -570,6 +585,9 @@ pub struct WorkspaceView {
     pub collapsed_masters: HashSet<DocumentId>,
     pub expanded_sections: HashMap<ItemId, bool>,
     pub expanded_entries: HashMap<ItemId, bool>,
+    pub preview_mode: PreviewMode,
+    pub active_preview_edit: Option<PreviewEditTarget>,
+    pub preview_inline_input: Entity<TextInput>,
     pub preview_zoom: u32,
     pub split_preview_open: bool,
     pub split_preview_zoom: u32,
@@ -590,9 +608,11 @@ pub struct WorkspaceView {
     pub export_format: ExportFormat,
     pub save_generation: u64,
     pub pdf_render_generation: u64,
+    pub(super) payload_preview_cache: RefCell<Option<CachedPayloadPreview>>,
 
     // Form inputs
     pub master_title_input: Entity<TextInput>,
+    pub new_master_language: CvLanguage,
     pub variation_company_input: Entity<TextInput>,
     pub variation_role_input: Entity<TextInput>,
     pub variation_jd_input: Entity<TextInput>,
@@ -679,16 +699,20 @@ pub struct WorkspaceView {
     pub update_status: UpdateStatus,
     pub update_release: Option<UpdateReleaseInfo>,
     pub update_downloaded: Option<DownloadedUpdate>,
-    pub update_error: Option<String>,
+    pub skipped_update_version: Option<String>,
+    pub update_install_after_download: bool,
+    pub update_install_launched: bool,
     pub update_generation: u64,
     pub import_draft: Option<ImportDraft>,
     pub import_title_input: Entity<TextInput>,
     pub import_loading: bool,
-    pub import_lines_scroll: ScrollHandle,
+    pub import_lines_list_state: ListState,
     pub import_preview_scroll: ScrollHandle,
     pub _search_sub: Subscription,
     pub _model_filter_sub: Subscription,
     pub _job_query_sub: Subscription,
+    pub _preview_inline_sub: Subscription,
+    pub _app_quit_sub: Subscription,
 }
 
 impl WorkspaceView {
@@ -736,8 +760,9 @@ impl WorkspaceView {
             .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
             .filter(|id| docs.iter().any(|d| d.id == *id));
         let mut job_cache = JobDiscoveryCache::default();
-        if let Ok(Some(saved_profiles_json)) =
-            services.repository.load_setting(settings_keys::JOB_PROFILES_CACHE)
+        if let Ok(Some(saved_profiles_json)) = services
+            .repository
+            .load_setting(settings_keys::JOB_PROFILES_CACHE)
         {
             job_cache.load_persisted_profiles(&saved_profiles_json);
         }
@@ -783,9 +808,9 @@ impl WorkspaceView {
                 .with_placeholder("Edit the proposed text before keeping it…")
         });
         let rewrite_instruction_input = cx.new(|cx| {
-            TextInput::new(cx)
-                .with_multiline(true)
-                .with_placeholder("Optional instruction, e.g., Quantify impact and tighten to one line…")
+            TextInput::new(cx).with_multiline(true).with_placeholder(
+                "Optional instruction, e.g., Quantify impact and tighten to one line…",
+            )
         });
         let cat_label_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("e.g., Programming Languages"));
@@ -827,6 +852,7 @@ impl WorkspaceView {
         let custom_field_value_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("e.g., UK SC Cleared / EU Citizen"));
         let search_input = cx.new(|cx| TextInput::new(cx).with_placeholder("Search CVs…"));
+        let preview_inline_input = cx.new(|cx| TextInput::new(cx).with_inherit_text_style(true));
 
         let ai_cfg = services.ai.config();
         let active_provider = ai_cfg.provider;
@@ -852,30 +878,49 @@ impl WorkspaceView {
         let model_filter_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Filter available models…"));
         let job_query_input = cx.new(|cx| {
-            TextInput::new(cx).with_placeholder(
-                "Optional custom search override (e.g., Rust Security Engineer)…",
-            )
+            TextInput::new(cx)
+                .with_placeholder("Optional custom search override (e.g., Rust Security Engineer)…")
         });
 
         let _search_sub = cx.subscribe(&search_input, |this, _, event: &TextInputEvent, cx| {
-            let TextInputEvent::Change(val) = event;
-            this.library_query = val.clone();
-            cx.notify();
-        });
-        let _model_filter_sub =
-            cx.subscribe(&model_filter_input, |this, _, event: &TextInputEvent, cx| {
-                let TextInputEvent::Change(val) = event;
-                this.model_filter_query = val.clone();
-                this.models_list_scroll.set_offset(point(px(0.0), px(0.0)));
+            if let TextInputEvent::Change(val) = event {
+                this.library_query = val.clone();
                 cx.notify();
-            });
+            }
+        });
+        let _model_filter_sub = cx.subscribe(
+            &model_filter_input,
+            |this, _, event: &TextInputEvent, cx| {
+                if let TextInputEvent::Change(val) = event {
+                    this.model_filter_query = val.clone();
+                    this.models_list_scroll.set_offset(point(px(0.0), px(0.0)));
+                    cx.notify();
+                }
+            },
+        );
         let _job_query_sub =
             cx.subscribe(&job_query_input, |this, _, event: &TextInputEvent, cx| {
-                let TextInputEvent::Change(val) = event;
-                this.job_filters.manual_query = val.clone();
-                this.job_filters.page = 1;
-                cx.notify();
+                if let TextInputEvent::Change(val) = event {
+                    this.job_filters.manual_query = val.clone();
+                    this.job_filters.page = 1;
+                    cx.notify();
+                }
             });
+        let _preview_inline_sub = cx.subscribe(
+            &preview_inline_input,
+            |this, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Change(val) => {
+                    this.apply_preview_inline_change(val, cx);
+                }
+                TextInputEvent::Submit => {
+                    this.commit_preview_inline_edit(cx);
+                }
+            },
+        );
+        let _app_quit_sub = cx.on_app_quit(|this, cx| {
+            this.prepare_for_app_close(cx);
+            async {}
+        });
 
         let saved_job_country = services
             .repository
@@ -897,6 +942,13 @@ impl WorkspaceView {
                 !matches!(norm.as_str(), "false" | "0" | "off" | "no")
             })
             .unwrap_or(true);
+        let skipped_update_version = services
+            .repository
+            .load_setting(settings_keys::SKIPPED_UPDATE_VERSION)
+            .ok()
+            .flatten()
+            .map(|raw| raw.trim().trim_start_matches(['v', 'V']).to_string())
+            .filter(|v| !v.is_empty());
 
         let mut view = Self {
             focus_handle: cx.focus_handle(),
@@ -927,6 +979,9 @@ impl WorkspaceView {
             collapsed_masters: HashSet::new(),
             expanded_sections: HashMap::new(),
             expanded_entries: HashMap::new(),
+            preview_mode: PreviewMode::Interactive,
+            active_preview_edit: None,
+            preview_inline_input,
             preview_zoom: 100,
             split_preview_open: true,
             split_preview_zoom: 100,
@@ -947,7 +1002,9 @@ impl WorkspaceView {
             export_format: ExportFormat::Pdf,
             save_generation: 0,
             pdf_render_generation: 0,
+            payload_preview_cache: RefCell::new(None),
             master_title_input,
+            new_master_language: CvLanguage::English,
             variation_company_input,
             variation_role_input,
             variation_jd_input,
@@ -1034,25 +1091,27 @@ impl WorkspaceView {
             update_status: UpdateStatus::Idle,
             update_release: None,
             update_downloaded: None,
-            update_error: None,
+            skipped_update_version,
+            update_install_after_download: false,
+            update_install_launched: false,
             update_generation: 0,
             import_draft: None,
             import_title_input,
             import_loading: false,
-            import_lines_scroll: ScrollHandle::new(),
+            import_lines_list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
             import_preview_scroll: ScrollHandle::new(),
             _search_sub,
             _model_filter_sub,
             _job_query_sub,
+            _preview_inline_sub,
+            _app_quit_sub,
         };
 
         if view.is_ai_configured() {
             view.fetch_available_models(false, cx);
         }
         view.bootstrap_default_cv_job_search(cx);
-        if view.auto_update_enabled {
-            view.schedule_startup_update_check(cx);
-        }
+        view.schedule_startup_update_check(cx);
         view
     }
 
@@ -1108,9 +1167,7 @@ impl WorkspaceView {
 
         #[cfg(not(target_os = "windows"))]
         {
-            let initial_dir = request
-                .initial_dir
-                .unwrap_or_else(Self::initial_save_dir);
+            let initial_dir = request.initial_dir.unwrap_or_else(Self::initial_save_dir);
             let rx = cx.prompt_for_new_path(&initial_dir, request.default_name.as_deref());
             let (tx, out_rx) = tokio::sync::oneshot::channel();
             cx.spawn(async move |_, _| {
@@ -1223,10 +1280,7 @@ fn apply_ai_proposal(doc: &mut CvDocument, proposal: &AiProposal) {
                 }
             }
         }
-        AiProposal::SkillReorder {
-            category_id,
-            items,
-        } => {
+        AiProposal::SkillReorder { category_id, items } => {
             for sec in &mut doc.body.sections {
                 if let SectionKind::CategorizedInlineList { categories } = &mut sec.kind
                     && let Some(cat) = categories.iter_mut().find(|c| c.id == *category_id)
@@ -1292,14 +1346,21 @@ impl Focusable for WorkspaceView {
     }
 }
 
-
 mod ai_actions;
 mod documents;
 mod editor_actions;
 mod import_actions;
 mod jobs_actions;
+mod preview_edit;
+pub use preview_edit::{
+    InteractivePaperMetrics, PreviewEditTarget, PreviewMode, compute_interactive_paper_metrics,
+    compute_split_preview_pane_width,
+};
 mod render;
-pub use render::{displaced_item_ids_in_doc, drag_item_index_pair_in_doc, drag_kind_gap_px, reorder_item_in_body, reorder_item_in_doc};
+pub use render::{
+    displaced_item_ids_in_doc, drag_item_index_pair_in_doc, drag_kind_gap_px, reorder_item_in_body,
+    reorder_item_in_doc,
+};
 mod settings_actions;
 
 #[cfg(test)]

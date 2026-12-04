@@ -23,6 +23,7 @@ pub fn seed(repo: &impl CvRepository) -> Result<()> {
         email: Some("jordan.blake@protonmail.com".to_string()),
         phone: Some("+1 (555) 847-2991".to_string()),
         location: Some("Remote — EU/US timezone".to_string()),
+        contact_field_order: crate::contracts::default_contact_field_order(),
         social_links: vec![
             SocialLink {
                 id: Uuid::new_v4(),
@@ -256,6 +257,7 @@ pub fn seed(repo: &impl CvRepository) -> Result<()> {
     // Assemble body & persist
     // -----------------------------------------------------------------------
     let body = SanitizedCvBody {
+        language: Default::default(),
         sections: vec![
             experience_section,
             education_section,

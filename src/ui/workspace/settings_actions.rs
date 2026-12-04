@@ -1119,12 +1119,53 @@ impl WorkspaceView {
                 .timer(Duration::from_secs(4))
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if view.auto_update_enabled && matches!(view.update_status, UpdateStatus::Idle) {
+                if matches!(view.update_status, UpdateStatus::Idle) {
                     view.check_for_updates(false, cx);
                 }
             });
         })
         .detach();
+    }
+
+    pub fn is_current_release_skipped(&self) -> bool {
+        updater::is_version_skipped(
+            self.update_release.as_ref().map(|r| r.version.as_str()),
+            self.skipped_update_version.as_deref(),
+        )
+    }
+
+    pub fn should_show_update_notification(&self) -> bool {
+        updater::should_show_update_banner(
+            &self.update_status,
+            self.update_release.as_ref().map(|r| r.version.as_str()),
+            self.skipped_update_version.as_deref(),
+        )
+    }
+
+    fn set_skipped_update_version(&mut self, version: Option<String>) {
+        let normalized = version
+            .map(|v| v.trim().trim_start_matches(['v', 'V']).to_string())
+            .filter(|v| !v.is_empty());
+        self.skipped_update_version = normalized.clone();
+        let persisted = normalized.as_deref().unwrap_or("");
+        if let Err(err) = self
+            .services
+            .repository
+            .save_setting(settings_keys::SKIPPED_UPDATE_VERSION, persisted)
+        {
+            tracing::warn!("Failed to persist skipped update version: {err}");
+        }
+    }
+
+    pub fn skip_available_update(&mut self) {
+        let Some(version) = self.update_release.as_ref().map(|r| r.version.clone()) else {
+            return;
+        };
+        self.update_install_after_download = false;
+        self.set_skipped_update_version(Some(version.clone()));
+        self.notify(format!(
+            "Skipped VanguardCV v{version}. You can still install it anytime from Settings."
+        ));
     }
 
     pub fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
@@ -1143,15 +1184,22 @@ impl WorkspaceView {
         }
 
         if self.auto_update_enabled {
-            self.notify("Auto-update enabled. VanguardCV will check for new Windows releases automatically.");
-            if matches!(
+            self.notify(
+                "Auto-update enabled. Updates download automatically and install when you click Install or close VanguardCV.",
+            );
+            if matches!(self.update_status, UpdateStatus::Available) {
+                self.set_skipped_update_version(None);
+                self.download_available_update(false, false, cx);
+            } else if matches!(
                 self.update_status,
                 UpdateStatus::Idle | UpdateStatus::Error(_)
             ) {
                 self.check_for_updates(false, cx);
             }
         } else {
-            self.notify("Auto-update disabled. You can still check for updates manually anytime.");
+            self.notify(
+                "Auto-update disabled. VanguardCV will still check for updates and let you install or skip them.",
+            );
         }
     }
 
@@ -1166,7 +1214,7 @@ impl WorkspaceView {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         self.update_status = UpdateStatus::Checking;
-        self.update_error = None;
+        self.update_install_after_download = false;
         cx.notify();
 
         let (tx, mut rx) = unbounded_channel::<anyhow::Result<UpdateCheckOutcome>>();
@@ -1188,7 +1236,10 @@ impl WorkspaceView {
                         view.update_status = UpdateStatus::UpToDate;
                         view.update_release = None;
                         view.update_downloaded = None;
-                        view.update_error = None;
+                        view.update_install_after_download = false;
+                        if view.skipped_update_version.is_some() {
+                            view.set_skipped_update_version(None);
+                        }
                         if manual {
                             view.notify(format!("VanguardCV v{current_version} is up to date."));
                         }
@@ -1198,17 +1249,24 @@ impl WorkspaceView {
                             d.version == info.version && d.installer_path.is_file()
                         });
                         view.update_release = Some(info.clone());
-                        view.update_error = None;
+                        if manual
+                            && updater::is_version_skipped(
+                                Some(&info.version),
+                                view.skipped_update_version.as_deref(),
+                            )
+                        {
+                            view.set_skipped_update_version(None);
+                        }
                         if already_ready {
                             view.update_status = UpdateStatus::ReadyToInstall;
                         } else {
                             view.update_downloaded = None;
                             view.update_status = UpdateStatus::Available;
                             if view.auto_update_enabled {
-                                view.download_available_update(false, cx);
+                                view.download_available_update(false, false, cx);
                             } else if manual {
                                 view.notify(format!(
-                                    "VanguardCV v{} is available to download.",
+                                    "VanguardCV v{} is available to install.",
                                     info.version
                                 ));
                             }
@@ -1218,7 +1276,6 @@ impl WorkspaceView {
                         let msg = err.to_string();
                         if manual {
                             view.update_status = UpdateStatus::Error(msg.clone());
-                            view.update_error = Some(msg.clone());
                             view.notify_error(msg);
                         } else {
                             tracing::warn!("Background update check skipped: {msg}");
@@ -1232,11 +1289,42 @@ impl WorkspaceView {
         .detach();
     }
 
-    pub fn download_available_update(&mut self, manual: bool, cx: &mut Context<Self>) {
+    /// Direct one-click install entrypoint used by both the sidebar notification
+    /// and Settings: installs immediately if already verified on disk, otherwise
+    /// downloads, verifies SHA-256, and launches the installer automatically.
+    pub fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.update_status, UpdateStatus::ReadyToInstall)
+            && self.update_downloaded.is_some()
+        {
+            self.apply_downloaded_update(cx);
+            return;
+        }
+        if matches!(self.update_status, UpdateStatus::Downloading) {
+            self.update_install_after_download = true;
+            cx.notify();
+            return;
+        }
+        if self.update_release.is_some() {
+            if self.is_current_release_skipped() {
+                self.set_skipped_update_version(None);
+            }
+            self.download_available_update(true, true, cx);
+        }
+    }
+
+    fn download_available_update(
+        &mut self,
+        manual: bool,
+        install_after_download: bool,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(
             self.update_status,
             UpdateStatus::Downloading | UpdateStatus::Installing
         ) {
+            if install_after_download {
+                self.update_install_after_download = true;
+            }
             return;
         }
         let Some(release) = self.update_release.clone() else {
@@ -1249,7 +1337,7 @@ impl WorkspaceView {
         self.update_generation = self.update_generation.wrapping_add(1);
         let generation = self.update_generation;
         self.update_status = UpdateStatus::Downloading;
-        self.update_error = None;
+        self.update_install_after_download = install_after_download;
         cx.notify();
 
         let staging_dir = updater::default_update_staging_dir();
@@ -1270,23 +1358,33 @@ impl WorkspaceView {
                 match result {
                     Ok(downloaded) => {
                         let ver = downloaded.version.clone();
+                        let install_now =
+                            std::mem::take(&mut view.update_install_after_download);
                         view.update_downloaded = Some(downloaded);
                         view.update_status = UpdateStatus::ReadyToInstall;
-                        view.update_error = None;
-                        view.notify(format!(
-                            "VanguardCV v{ver} downloaded and verified. Click Install & restart in Settings when ready."
-                        ));
+                        if install_now {
+                            view.apply_downloaded_update(cx);
+                            return;
+                        }
+                        if view.auto_update_enabled {
+                            view.notify(format!(
+                                "VanguardCV v{ver} is ready. Click Install in the sidebar now, or close VanguardCV to install automatically."
+                            ));
+                        } else {
+                            view.notify(format!(
+                                "VanguardCV v{ver} downloaded and verified. Click Install in the sidebar when ready."
+                            ));
+                        }
                     }
                     Err(err) => {
                         let msg = err.to_string();
+                        view.update_install_after_download = false;
                         if manual {
                             view.update_status = UpdateStatus::Error(msg.clone());
-                            view.update_error = Some(msg.clone());
                             view.notify_error(msg);
                         } else {
                             tracing::warn!("Background update download failed: {msg}");
                             view.update_status = UpdateStatus::Available;
-                            view.update_error = Some(msg);
                         }
                     }
                 }
@@ -1301,26 +1399,66 @@ impl WorkspaceView {
             self.notify_error("No verified update installer is ready yet.");
             return;
         };
-        if matches!(self.update_status, UpdateStatus::Installing) {
+        if self.update_install_launched || matches!(self.update_status, UpdateStatus::Installing) {
             return;
         }
 
-        // Flush any pending SQLite edits safely before handing off to the installer.
+        // Commit active inline edits and flush SQLite writes before handing off to the installer.
+        self.commit_preview_inline_edit(cx);
         self.flush_pending_now();
+        self.update_install_launched = true;
+        self.update_install_after_download = false;
         self.update_status = UpdateStatus::Installing;
-        self.update_error = None;
         cx.notify();
 
-        match updater::launch_windows_installer(&downloaded.installer_path) {
+        match updater::launch_windows_installer(
+            &downloaded.installer_path,
+            InstallerLaunchMode::InteractiveRestart,
+        ) {
             Ok(()) => {
                 cx.quit();
             }
             Err(err) => {
                 let msg = format!("Could not start update installer: {err}");
+                self.update_install_launched = false;
                 self.update_status = UpdateStatus::Error(msg.clone());
-                self.update_error = Some(msg.clone());
                 self.notify_error(msg);
                 cx.notify();
+            }
+        }
+    }
+
+    /// Invoked on window close (`on_window_should_close`) and app quit (`on_app_quit`).
+    /// Flushes any pending edits and — when auto-update is enabled and a verified
+    /// installer has already been downloaded — silently launches the installer on exit.
+    pub fn prepare_for_app_close(&mut self, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
+        self.flush_pending_now();
+
+        if updater::should_install_on_close(
+            self.auto_update_enabled,
+            &self.update_status,
+            self.update_downloaded.as_ref(),
+            self.update_install_launched,
+        ) && let Some(downloaded) = self.update_downloaded.clone()
+        {
+            self.update_install_launched = true;
+            self.update_status = UpdateStatus::Installing;
+            match updater::launch_windows_installer(
+                &downloaded.installer_path,
+                InstallerLaunchMode::SilentOnClose,
+            ) {
+                Ok(()) => {
+                    tracing::info!(
+                        version = %downloaded.version,
+                        "Launched verified auto-update installer on app close"
+                    );
+                }
+                Err(err) => {
+                    self.update_install_launched = false;
+                    self.update_status = UpdateStatus::ReadyToInstall;
+                    tracing::warn!("Failed to launch auto-update installer on close: {err}");
+                }
             }
         }
     }

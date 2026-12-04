@@ -1,6 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::contracts::ContactFieldKey;
 use crate::ui::components::ui::{
     ButtonVariant, IconName, el_id, render_button, render_danger_icon_button, render_icon,
     render_icon_button, render_toggle,
@@ -159,7 +160,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                                     div()
                                                         .text_size(px(12.0))
                                                         .text_color(theme.muted)
-                                                        .child("Included in your PDF. Excluded from the AI payload preview."),
+                                                        .child("Included in your PDF. Excluded from the AI payload. Drag Email, Phone, or Location to change their header order."),
                                                 ),
                                         )
                                         .child(render_button(
@@ -194,21 +195,143 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                             header.headline_job_title.as_deref().unwrap_or("Not set"),
                                             theme,
                                         ))
-                                        .child(render_field_row(
-                                            "Email",
-                                            header.email.as_deref().unwrap_or("Not set"),
-                                            theme,
-                                        ))
-                                        .child(render_field_row(
-                                            "Phone",
-                                            header.phone.as_deref().unwrap_or("Not set"),
-                                            theme,
-                                        ))
-                                        .child(render_field_row(
-                                            "Location",
-                                            header.location.as_deref().unwrap_or("Not set"),
-                                            theme,
-                                        )),
+                                        // Reorderable header contact details (Email, Phone, Location)
+                                        .child({
+                                            let ordered_fields = header.ordered_contact_fields();
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.0))
+                                                .children(ordered_fields.into_iter().map(|field| {
+                                                    let raw_val = match field {
+                                                        ContactFieldKey::Email => header.email.as_deref(),
+                                                        ContactFieldKey::Phone => header.phone.as_deref(),
+                                                        ContactFieldKey::Location => header.location.as_deref(),
+                                                    }
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty());
+                                                    let display_val = raw_val.unwrap_or("Not set");
+                                                    let is_set = raw_val.is_some();
+                                                    let drag_kind = EditorDragKind::ContactField { field };
+                                                    let is_dragging = workspace.active_drag_item.as_ref() == Some(&drag_kind);
+                                                    let target_move = drag_kind.clone();
+                                                    let row = div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(10.0))
+                                                        .min_w_0()
+                                                        .px(px(8.0))
+                                                        .py(px(7.0))
+                                                        .rounded(px(6.0))
+                                                        .border_1()
+                                                        .border_color(if is_dragging {
+                                                            theme.accent_border
+                                                        } else {
+                                                            theme.border_soft
+                                                        })
+                                                        .bg(if is_dragging {
+                                                            theme.accent_soft
+                                                        } else {
+                                                            theme.surface_soft
+                                                        })
+                                                        .when(is_dragging, |s| s.opacity(0.58))
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(8.0))
+                                                                .child(render_drag_handle(
+                                                                    format!("drag-contact-{}", field.label().to_ascii_lowercase()),
+                                                                    EditorDragPayload {
+                                                                        kind: drag_kind,
+                                                                        label: field.label().to_string(),
+                                                                        sublabel: Some(display_val.to_string()),
+                                                                    },
+                                                                    theme,
+                                                                    cx,
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(13.0))
+                                                                        .font_weight(FontWeight::MEDIUM)
+                                                                        .text_color(theme.secondary)
+                                                                        .child(field.label()),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_right()
+                                                                .text_size(px(13.0))
+                                                                .text_color(if is_set {
+                                                                    theme.text
+                                                                } else {
+                                                                    theme.muted
+                                                                })
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .text_ellipsis()
+                                                                .child(display_val.to_string()),
+                                                        );
+                                                    wrap_drag_slot(
+                                                        workspace,
+                                                        field.stable_drag_id(),
+                                                        target_move,
+                                                        row,
+                                                        cx,
+                                                    )
+                                                }))
+                                        })
+                                        // Live single-line header order preview
+                                        .child({
+                                            let preview_parts: Vec<String> = header
+                                                .ordered_contact_fields()
+                                                .into_iter()
+                                                .map(|f| {
+                                                    let val = match f {
+                                                        ContactFieldKey::Email => header.email.as_deref(),
+                                                        ContactFieldKey::Phone => header.phone.as_deref(),
+                                                        ContactFieldKey::Location => header.location.as_deref(),
+                                                    }
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty());
+                                                    val.unwrap_or(f.label()).to_string()
+                                                })
+                                                .collect();
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(10.0))
+                                                .mt(px(2.0))
+                                                .px(px(10.0))
+                                                .py(px(7.0))
+                                                .rounded(px(4.0))
+                                                .bg(theme.input)
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(theme.muted)
+                                                        .child("Header line order"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_right()
+                                                        .text_size(px(12.0))
+                                                        .text_color(theme.secondary)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_ellipsis()
+                                                        .child(preview_parts.join("  |  ")),
+                                                )
+                                        }),
                                 ),
                         )
                         // Social links card
@@ -725,6 +848,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 ),
         )
 }
+
 
 fn render_field_row(label: &str, value: &str, theme: &Theme) -> Div {
     div()

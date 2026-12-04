@@ -1879,7 +1879,8 @@ CRITICAL ANTI-HALLUCINATION & INTEGRITY DIRECTIVES:
 3. Align terminology and technical keywords from the job description ONLY when the candidate genuinely possesses that skill in their experience or skills section.
 4. Interact with the CV exclusively through the provided deterministic tools in the `vanguard_cv` namespace.
 5. PRUNE IRRELEVANT OR HARMFUL CONTENT: Actively evaluate every section, timeline entry, bullet, and skill category against the target job description. Use `toggle_item_visibility(item_id, enabled=false, reason=...)` to hide/remove items that are unnecessary, redundant, off-domain, or could dilute or harm the candidate's fit for this role. Always include a specific, constructive `reason`.
-6. END-OF-RUN REASONING: After emitting your tool calls, always write a clear, concise final reasoning summary for the user explaining what you tailored, which parts you recommended removing/hiding and why, and any remaining gaps.
+6. LANGUAGE PRESERVATION: Always preserve the CV's language. If the candidate's CV is in Arabic (language: arabic or Arabic text), write all rewritten bullets, summaries, and skill items in natural, executive-grade Modern Standard Arabic — NEVER translate an Arabic CV into English (keep established technical acronyms like Rust, AWS, Kubernetes, SQL intact).
+7. END-OF-RUN REASONING: After emitting your tool calls, always write a clear, concise final reasoning summary for the user explaining what you tailored, which parts you recommended removing/hiding and why, and any remaining gaps.
 
 === ACTIVE AI SKILLS ===
 {skill_directives}
@@ -2947,6 +2948,7 @@ mod tests {
         };
 
         let body = SanitizedCvBody {
+            language: Default::default(),
             sections: vec![
                 CvSection {
                     id: summary_id,

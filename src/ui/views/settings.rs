@@ -3,8 +3,8 @@ use gpui::*;
 
 use crate::contracts::{AiProviderKind, ChatGptAuthStatus, ModelInfo};
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, el_id, render_button, render_decorated_input_box, render_icon,
-    render_icon_button, render_toggle,
+    BadgeShape, ButtonVariant, IconName, el_id, render_button, render_decorated_input_box,
+    render_icon, render_icon_button, render_pill_badge, render_toggle,
 };
 use crate::ui::theme::{Theme, ThemeMode};
 use crate::ui::workspace::WorkspaceView;
@@ -152,22 +152,6 @@ fn render_section_header(
     }
 
     row
-}
-
-fn render_status_pill(label: &'static str, bg: Rgba, fg: Rgba, border: Rgba) -> Div {
-    div()
-        .flex_shrink_0()
-        .px(px(9.0))
-        .py(px(2.5))
-        .rounded_full()
-        .whitespace_nowrap()
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg)
-        .child(label)
 }
 
 fn render_privacy_callout(inner_w: f32, text: &'static str, theme: &Theme) -> Div {
@@ -549,8 +533,9 @@ fn render_provider_card(
                                 .text_color(theme.text)
                                 .child(title),
                         )
-                        .child(render_status_pill(
+                        .child(render_pill_badge(
                             badge_label,
+                            BadgeShape::Pill,
                             badge_bg,
                             badge_fg,
                             badge_border,
@@ -782,8 +767,9 @@ fn render_chatgpt_panel(
                                             .child(account_label),
                                     )
                                     .when(chatgpt_ready, |r| {
-                                        r.child(render_status_pill(
+                                        r.child(render_pill_badge(
                                             "Using ChatGPT plan",
+                                            BadgeShape::Pill,
                                             theme.surface,
                                             theme.secondary,
                                             theme.border_soft,
@@ -1354,8 +1340,9 @@ fn render_models_panel(
                                                                     model.supports_thinking,
                                                                     |row| {
                                                                         row.child(
-                                                                            render_status_pill(
+                                                                            render_pill_badge(
                                                                                 "Reasoning",
+                                                                                BadgeShape::Pill,
                                                                                 theme.accent_soft,
                                                                                 theme.accent_text,
                                                                                 theme.accent_soft,
@@ -1491,9 +1478,9 @@ fn render_updates_card(
     let (pill_label, pill_bg, pill_fg, pill_border) = match &workspace.update_status {
         UpdateStatus::Idle => (
             if workspace.auto_update_enabled {
-                "Auto-check on"
+                "Auto-update on"
             } else {
-                "Manual only"
+                "Notify only"
             },
             theme.input,
             theme.secondary,
@@ -1534,19 +1521,33 @@ fn render_updates_card(
     };
 
     let status_summary = match &workspace.update_status {
-        UpdateStatus::Idle => format!("Installed version: v{CURRENT_VERSION} · Windows x64 installer channel"),
-        UpdateStatus::Checking => "Contacting GitHub Releases to check for newer Windows builds…".to_string(),
-        UpdateStatus::UpToDate => format!("You are running the latest release (v{CURRENT_VERSION})."),
+        UpdateStatus::Idle => {
+            format!("Installed version: v{CURRENT_VERSION} · Windows x64 installer channel")
+        }
+        UpdateStatus::Checking => {
+            "Contacting GitHub Releases to check for newer Windows builds…".to_string()
+        }
+        UpdateStatus::UpToDate => {
+            format!("You are running the latest release (v{CURRENT_VERSION}).")
+        }
         UpdateStatus::Available => {
+            let skipped_note = if workspace.is_current_release_skipped() {
+                " (skipped in sidebar)"
+            } else {
+                ""
+            };
             if let Some(rel) = workspace.update_release.as_ref() {
                 let size_str = if rel.installer_size_bytes > 0 {
                     format!(" ({})", format_download_size(rel.installer_size_bytes))
                 } else {
                     String::new()
                 };
-                format!("Version v{} is available{size_str}.", rel.version)
+                format!(
+                    "Version v{} is available{size_str}{skipped_note}.",
+                    rel.version
+                )
             } else {
-                "A newer Windows release is available.".to_string()
+                format!("A newer Windows release is available{skipped_note}.")
             }
         }
         UpdateStatus::Downloading => {
@@ -1560,6 +1561,11 @@ fn render_updates_card(
             }
         }
         UpdateStatus::ReadyToInstall => {
+            let install_hint = if workspace.auto_update_enabled {
+                "Click Install & restart now, or close VanguardCV to install automatically."
+            } else {
+                "Click Install & restart to apply."
+            };
             if let Some(dl) = workspace.update_downloaded.as_ref() {
                 let verify = if dl.checksum_verified {
                     "SHA-256 verified"
@@ -1567,12 +1573,12 @@ fn render_updates_card(
                     "Installer verified"
                 };
                 format!(
-                    "VanguardCV v{} ({}, {verify}) is ready. Click Install & restart to apply.",
+                    "VanguardCV v{} ({}, {verify}) is ready. {install_hint}",
                     dl.version,
                     format_download_size(dl.size_bytes)
                 )
             } else {
-                "Update downloaded and verified. Click Install & restart to apply.".to_string()
+                format!("Update downloaded and verified. {install_hint}")
             }
         }
         UpdateStatus::Installing => {
@@ -1603,7 +1609,10 @@ fn render_updates_card(
             "Software updates",
             "Keep VanguardCV up to date with verified Windows installers from official GitHub Releases.",
             theme,
-            Some(render_status_pill(pill_label, pill_bg, pill_fg, pill_border).into_any_element()),
+            Some(
+                render_pill_badge(pill_label, BadgeShape::Pill, pill_bg, pill_fg, pill_border)
+                    .into_any_element(),
+            ),
         ))
         // Auto-update toggle row
         .child(
@@ -1640,7 +1649,7 @@ fn render_updates_card(
                                 .line_height(px(16.5))
                                 .text_color(theme.muted)
                                 .child(
-                                    "Automatically check GitHub Releases on launch and download verified Windows installers in the background. Updates are never applied until you click Install & restart.",
+                                    "Automatically download verified updates in the background and install them when you click Install or close VanguardCV. When disabled, VanguardCV still checks for updates and asks whether to install or skip.",
                                 ),
                         ),
                 )
@@ -1742,18 +1751,34 @@ fn render_updates_card(
                         .when(
                             matches!(workspace.update_status, UpdateStatus::Available),
                             |el| {
+                                let show_skip = !workspace.auto_update_enabled
+                                    && !workspace.is_current_release_skipped();
                                 el.child(render_button(
-                                    "settings-download-update-btn",
-                                    "Download update",
+                                    "settings-install-update-now-btn",
+                                    "Install update",
                                     Some(IconName::Download),
                                     ButtonVariant::Primary,
                                     false,
                                     theme,
                                     cx.listener(|this, _, _, cx| {
-                                        this.download_available_update(true, cx);
+                                        this.install_available_update(cx);
                                         cx.notify();
                                     }),
                                 ))
+                                .when(show_skip, |el| {
+                                    el.child(render_button(
+                                        "settings-skip-update-btn",
+                                        "Skip",
+                                        None,
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        theme,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.skip_available_update();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
                             },
                         )
                         .child(render_button(

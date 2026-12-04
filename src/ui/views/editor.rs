@@ -4,13 +4,13 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::contracts::{
-    AiProposal, AiProviderKind, BulletItem, CvDocument, CvSection, ItemId, SectionKind,
+    AiProposal, AiProviderKind, BulletItem, CvDocument, CvLanguage, CvSection, ItemId, SectionKind,
     TimelineEntry,
 };
 use crate::ui::components::ui::{
-    ButtonVariant, CheckboxTone, IconName, el_id, render_button, render_checkbox_toned,
-    render_danger_icon_button, render_diff_text, render_empty_state, render_icon,
-    render_icon_button, render_toggle_with_tooltip,
+    ButtonVariant, CheckboxTone, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
+    render_checkbox_toned, render_danger_icon_button, render_diff_text, render_empty_state,
+    render_icon, render_icon_button, render_segmented_switch, render_toggle_with_tooltip,
 };
 use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_SM, TEXT_XS, Theme};
 use crate::ui::workspace::{
@@ -51,6 +51,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
     };
     let parent = doc.parent_id.and_then(|pid| workspace.find_document(pid));
     let is_child = doc.parent_id.is_some();
+    let is_rtl = doc.body.language.is_rtl();
     let proposals = workspace.active_proposals_slice();
     let ats_detail = workspace.active_ats_score().cloned();
     let stored_ats = doc.job_context.as_ref().and_then(|j| j.ats_match_score);
@@ -142,7 +143,31 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                             .text_size(px(11.0))
                                             .child("AI-protected"),
                                     )
-                                }),
+                                })
+                                .child(
+                                    div().ml(px(4.0)).child(render_segmented_switch(
+                                        [
+                                            SegmentedOption::new(
+                                                "editor-lang-en",
+                                                "EN",
+                                                CvLanguage::English,
+                                            ),
+                                            SegmentedOption::new(
+                                                "editor-lang-ar",
+                                                "عربي",
+                                                CvLanguage::Arabic,
+                                            ),
+                                        ],
+                                        doc.body.language,
+                                        SegmentedSize::ExtraSmall,
+                                        theme,
+                                        cx,
+                                        |this, lang, _, cx| {
+                                            this.set_active_document_language(lang, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
                         )
                         // Title + rename button
                         .child(
@@ -871,8 +896,8 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     }
                     _ => "VISIBILITY PROPOSAL",
                 };
-                review_stack =
-                    review_stack.child(render_proposal_card(workspace, prop, label, theme, cx));
+                review_stack = review_stack
+                    .child(render_proposal_card(workspace, prop, label, is_rtl, theme, cx));
             }
 
             el.child(review_stack)
@@ -881,12 +906,14 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
         .child(
             div()
                 .flex()
+                .when(is_rtl, |el| el.flex_row_reverse())
                 .items_center()
                 .justify_between()
                 .pt(px(10.0))
                 .child(
                     div()
                         .flex()
+                        .when(is_rtl, |el| el.flex_row_reverse())
                         .items_center()
                         .gap(px(8.0))
                         .child(
@@ -947,6 +974,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 .max_w(px(680.0))
                 .mx_auto()
                 .flex()
+                .when(is_rtl, |el| el.flex_row_reverse())
                 .items_start()
                 .gap(px(6.0))
                 .pt(px(16.0))
@@ -961,10 +989,15 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     div()
                         .flex_1()
                         .min_w_0()
+                        .when(is_rtl, |el| el.text_right())
                         .text_size(px(12.0))
                         .line_height(px(16.5))
                         .text_color(theme.muted)
-                        .child("Drag the six-dot handle on the left to reorder sections, entries, bullets, or skills · Only enabled items appear in your PDF"),
+                        .child(if is_rtl {
+                            "Drag the six-dot handle on the right to reorder sections, entries, bullets, or skills · Only enabled items appear in your PDF"
+                        } else {
+                            "Drag the six-dot handle on the left to reorder sections, entries, bullets, or skills · Only enabled items appear in your PDF"
+                        }),
                 ),
         )
 }
@@ -973,6 +1006,7 @@ fn render_proposal_card(
     workspace: &WorkspaceView,
     prop: &UiProposal,
     badge_label: &str,
+    is_rtl: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -1117,6 +1151,7 @@ fn render_proposal_card(
                         .border_1()
                         .border_color(theme.border_soft)
                         .flex()
+                        .when(is_rtl, |el| el.flex_row_reverse())
                         .items_start()
                         .gap(px(8.0))
                         .child(
@@ -1130,12 +1165,10 @@ fn render_proposal_card(
                                 .text_color(theme.del_text)
                                 .child("-"),
                         )
-                        .child(render_diff_text(
-                            &prop.original,
-                            &prop.proposed,
-                            "before",
-                            theme,
-                        )),
+                        .child(
+                            render_diff_text(&prop.original, &prop.proposed, "before", theme)
+                                .when(is_rtl, |d| d.text_right()),
+                        ),
                 )
                 // Proposed ("+") or inline full-text editor
                 .when(!is_editing, |el| {
@@ -1150,6 +1183,7 @@ fn render_proposal_card(
                             .border_1()
                             .border_color(theme.border_soft)
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_start()
                             .gap(px(8.0))
                             .child(
@@ -1163,12 +1197,10 @@ fn render_proposal_card(
                                     .text_color(theme.add_text)
                                     .child("+"),
                             )
-                            .child(render_diff_text(
-                                &prop.original,
-                                &prop.proposed,
-                                "after",
-                                theme,
-                            )),
+                            .child(
+                                render_diff_text(&prop.original, &prop.proposed, "after", theme)
+                                    .when(is_rtl, |d| d.text_right()),
+                            ),
                     )
                 })
                 .when(is_editing, |el| {
@@ -1475,19 +1507,15 @@ pub fn wrap_drag_slot(
     if let Some(slide) = slide {
         let initial_dy = slide.initial_offset_y;
         let anim_id = el_id(format!("drag-slide-{item_id}-{}", slide.seq));
-        slot.child(
-            inner.relative().with_animation(
-                anim_id,
-                Animation::new(Duration::from_millis(185))
-                    .with_easing(|t| 1.0 - (1.0 - t).powi(4)),
-                move |el, delta| el.top(px(initial_dy * (1.0 - delta))),
-            ),
-        )
+        slot.child(inner.relative().with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(185)).with_easing(|t| 1.0 - (1.0 - t).powi(4)),
+            move |el, delta| el.top(px(initial_dy * (1.0 - delta))),
+        ))
     } else {
         slot.child(inner)
     }
 }
-
 
 pub fn render_drag_handle(
     id: impl Into<SharedString>,
@@ -1541,6 +1569,7 @@ fn render_section_card(
     let drag_kind = EditorDragKind::Section { section_id: sec.id };
     let is_dragging = workspace.active_drag_item.as_ref() == Some(&drag_kind);
     let target_kind_move = drag_kind.clone();
+    let is_rtl = doc.body.language.is_rtl();
     let stack_header = workspace.editor_pane_width() < 460.0;
 
     let is_open = workspace
@@ -1549,14 +1578,23 @@ fn render_section_card(
         .copied()
         .unwrap_or_else(|| match &sec.kind {
             SectionKind::Summary { .. } => true,
-            SectionKind::TimelineEntries { .. } => sec.title.to_lowercase().contains("experience"),
+            SectionKind::TimelineEntries { .. } => {
+                let lower = sec.title.to_lowercase();
+                lower.contains("experience")
+                    || sec.title.contains("الخبر")
+                    || sec.title.contains("خبر")
+            }
             _ => false,
         });
 
     let kind_icon = match &sec.kind {
         SectionKind::Summary { .. } => IconName::File,
         SectionKind::TimelineEntries { .. } => {
-            if sec.title.to_lowercase().contains("education") {
+            let lower = sec.title.to_lowercase();
+            if lower.contains("education")
+                || sec.title.contains("التعليم")
+                || sec.title.contains("تعليم")
+            {
                 IconName::Graduation
             } else {
                 IconName::Briefcase
@@ -1594,9 +1632,16 @@ fn render_section_card(
             .w_full()
             .min_w_0()
             .flex()
-            .when(stack_header, |el| el.flex_col().items_start())
+            .when(stack_header, |el| {
+                el.flex_col()
+                    .when(is_rtl, |d| d.items_end())
+                    .when(!is_rtl, |d| d.items_start())
+            })
             .when(!stack_header, |el| {
-                el.flex_row().items_center().justify_between()
+                el.when(is_rtl, |d| d.flex_row_reverse())
+                    .when(!is_rtl, |d| d.flex_row())
+                    .items_center()
+                    .justify_between()
             })
             .gap(px(10.0))
             .min_h(px(54.0))
@@ -1617,6 +1662,7 @@ fn render_section_card(
                     .when(!stack_header, |el| el.flex_1().min_w_0())
                     .when(stack_header, |el| el.w_full().min_w_0())
                     .flex()
+                    .when(is_rtl, |el| el.flex_row_reverse())
                     .items_center()
                     .gap(px(10.0))
                     .overflow_hidden()
@@ -1668,6 +1714,7 @@ fn render_section_card(
                             .min_w_0()
                             .cursor_pointer()
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_center()
                             .flex_wrap()
                             .gap_x(px(8.0))
@@ -1681,14 +1728,11 @@ fn render_section_card(
                             }))
                             .child(
                                 div()
+                                    .when(is_rtl, |el| el.text_right())
                                     .text_size(px(15.0))
                                     .line_height(px(20.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(if sec.enabled {
-                                        theme.text
-                                    } else {
-                                        theme.muted
-                                    })
+                                    .text_color(if sec.enabled { theme.text } else { theme.muted })
                                     .child(sec.title.clone()),
                             )
                             .child(render_meta_pill(section_count(sec), theme))
@@ -1713,6 +1757,7 @@ fn render_section_card(
                 div()
                     .flex_shrink_0()
                     .flex()
+                    .when(is_rtl, |el| el.flex_row_reverse())
                     .items_center()
                     .gap(px(6.0))
                     .child(render_icon_button(
@@ -1766,6 +1811,8 @@ fn render_section_card(
                                 format!("sec-chevron-{}", sec.id),
                                 if is_open {
                                     IconName::Down
+                                } else if is_rtl {
+                                    IconName::ChevronLeft
                                 } else {
                                     IconName::Chevron
                                 },
@@ -1804,13 +1851,15 @@ fn render_section_card(
 }
 fn render_section_content(
     workspace: &WorkspaceView,
-    _doc: &CvDocument,
+    doc: &CvDocument,
     sec: &CvSection,
     is_child: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let sec_id_for_add = sec.id;
+    let language = doc.body.language;
+    let is_rtl = language.is_rtl();
     let pane_w = workspace.editor_pane_width();
     let child_indent = if pane_w < 520.0 { 0.0 } else { 50.0 };
 
@@ -1845,6 +1894,7 @@ fn render_section_content(
                             this.open_edit_summary_dialog(summary_sec_id_card, cx);
                             cx.notify();
                         }))
+                        .when(is_rtl, |el| el.text_right())
                         .text_size(px(TEXT_BASE))
                         .line_height(px(21.0))
                         .text_color(if text.is_empty() || !sec.enabled {
@@ -1861,6 +1911,7 @@ fn render_section_content(
                 .child(
                     div()
                         .flex()
+                        .when(is_rtl, |el| el.flex_row_reverse())
                         .items_center()
                         .justify_between()
                         .flex_wrap()
@@ -1869,6 +1920,7 @@ fn render_section_content(
                             div()
                                 .flex_1()
                                 .min_w(px(160.0))
+                                .when(is_rtl, |el| el.text_right())
                                 .text_size(px(TEXT_SM))
                                 .text_color(theme.muted)
                                 .child("A short, factual introduction to your professional experience."),
@@ -1891,6 +1943,7 @@ fn render_section_content(
                         workspace,
                         &prop,
                         "SUMMARY PROPOSAL",
+                        is_rtl,
                         theme,
                         cx,
                     ))
@@ -1906,6 +1959,7 @@ fn render_section_content(
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border_soft)
+                        .when(is_rtl, |el| el.text_right())
                         .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No entries yet. Click below to add your first entry."),
@@ -1913,30 +1967,43 @@ fn render_section_content(
             }
             for entry in entries {
                 list = list.child(render_timeline_entry(
-                    workspace, sec, entry, is_child, theme, cx,
+                    workspace, sec, entry, is_child, language, theme, cx,
                 ));
             }
 
             let lower_title = sec.title.to_lowercase();
-            let add_label = if lower_title.contains("education") {
+            let add_label = if lower_title.contains("education")
+                || sec.title.contains("التعليم")
+                || sec.title.contains("تعليم")
+            {
                 "Add education"
-            } else if lower_title.contains("experience") {
+            } else if lower_title.contains("experience")
+                || sec.title.contains("الخبر")
+                || sec.title.contains("خبر")
+            {
                 "Add experience"
             } else {
                 "Add entry"
             };
-            list.child(div().pt(px(4.0)).flex().items_center().child(render_button(
-                format!("add-entry-{}", sec.id),
-                add_label,
-                Some(IconName::Plus),
-                ButtonVariant::Ghost,
-                false,
-                theme,
-                cx.listener(move |this, _, _, cx| {
-                    this.open_add_entry_dialog(sec_id_for_add, cx);
-                    cx.notify();
-                }),
-            )))
+            list.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .when(is_rtl, |el| el.justify_end())
+                    .child(render_button(
+                        format!("add-entry-{}", sec.id),
+                        add_label,
+                        Some(IconName::Plus),
+                        ButtonVariant::Ghost,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_add_entry_dialog(sec_id_for_add, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
         }
         SectionKind::CategorizedInlineList { categories } => {
             let mut list = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
@@ -1948,6 +2015,7 @@ fn render_section_content(
                         .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border_soft)
+                        .when(is_rtl, |el| el.text_right())
                         .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No skill categories yet. Add a category to group related skills."),
@@ -1969,8 +2037,7 @@ fn render_section_content(
                     section_id: sec.id,
                     category_id: cat.id,
                 };
-                let cat_is_dragging =
-                    workspace.active_drag_item.as_ref() == Some(&cat_drag_kind);
+                let cat_is_dragging = workspace.active_drag_item.as_ref() == Some(&cat_drag_kind);
                 let cat_target_move = cat_drag_kind.clone();
                 let hover_border = theme.border_control;
                 let skill_count_label = if cat.items.len() == 1 {
@@ -2008,6 +2075,7 @@ fn render_section_content(
                             .w_full()
                             .min_w_0()
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_start()
                             .justify_between()
                             .gap(px(10.0))
@@ -2016,6 +2084,7 @@ fn render_section_content(
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
+                                    .when(is_rtl, |el| el.flex_row_reverse())
                                     .items_start()
                                     .gap(px(8.0))
                                     .child(
@@ -2024,6 +2093,7 @@ fn render_section_content(
                                             .h(px(20.0))
                                             .mt(px(-1.0))
                                             .flex()
+                                            .when(is_rtl, |el| el.flex_row_reverse())
                                             .items_center()
                                             .gap(px(4.0))
                                             .child(render_drag_handle(
@@ -2062,12 +2132,14 @@ fn render_section_content(
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
+                                            .when(is_rtl, |el| el.flex_row_reverse())
                                             .items_center()
                                             .flex_wrap()
                                             .gap_x(px(8.0))
                                             .gap_y(px(4.0))
                                             .child(
                                                 div()
+                                                    .when(is_rtl, |el| el.text_right())
                                                     .text_size(px(14.0))
                                                     .line_height(px(20.0))
                                                     .font_weight(FontWeight::BOLD)
@@ -2089,6 +2161,7 @@ fn render_section_content(
                                     .flex_shrink_0()
                                     .mt(px(-5.0))
                                     .flex()
+                                    .when(is_rtl, |el| el.flex_row_reverse())
                                     .items_center()
                                     .gap(px(4.0))
                                     .when(is_child, |el| {
@@ -2127,7 +2200,8 @@ fn render_section_content(
                     )
                     .child(
                         div()
-                            .pl(px(child_indent))
+                            .when(is_rtl, |el| el.pr(px(child_indent)).flex_row_reverse())
+                            .when(!is_rtl, |el| el.pl(px(child_indent)))
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -2152,6 +2226,7 @@ fn render_section_content(
                             .when(cat.items.is_empty(), |el| {
                                 el.child(
                                     div()
+                                        .when(is_rtl, |el| el.text_right())
                                         .text_size(px(TEXT_SM))
                                         .text_color(theme.muted)
                                         .child("No skills added yet."),
@@ -2164,6 +2239,7 @@ fn render_section_content(
                         workspace,
                         &prop,
                         "SKILL REORDER PROPOSAL",
+                        is_rtl,
                         theme,
                         cx,
                     ));
@@ -2178,18 +2254,25 @@ fn render_section_content(
                 ));
             }
 
-            list.child(div().pt(px(4.0)).flex().items_center().child(render_button(
-                format!("add-cat-{}", sec.id),
-                "Add category",
-                Some(IconName::Plus),
-                ButtonVariant::Ghost,
-                false,
-                theme,
-                cx.listener(move |this, _, _, cx| {
-                    this.open_add_category_dialog(sec_id_for_add, cx);
-                    cx.notify();
-                }),
-            )))
+            list.child(
+                div()
+                    .pt(px(4.0))
+                    .flex()
+                    .items_center()
+                    .when(is_rtl, |el| el.justify_end())
+                    .child(render_button(
+                        format!("add-cat-{}", sec.id),
+                        "Add category",
+                        Some(IconName::Plus),
+                        ButtonVariant::Ghost,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_add_category_dialog(sec_id_for_add, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
         }
         SectionKind::SimpleBulletList { items } => {
             let mut tray = div()
@@ -2208,6 +2291,7 @@ fn render_section_content(
                     div()
                         .px(px(8.0))
                         .py(px(6.0))
+                        .when(is_rtl, |el| el.text_right())
                         .text_size(px(TEXT_BASE))
                         .text_color(theme.muted)
                         .child("No items yet. Click \"Add item\" below to get started."),
@@ -2224,6 +2308,7 @@ fn render_section_content(
                         item,
                         is_child,
                         sec.enabled,
+                        is_rtl,
                         theme.surface,
                         theme,
                         cx,
@@ -2234,7 +2319,8 @@ fn render_section_content(
             tray = tray.child(
                 div()
                     .pt(px(6.0))
-                    .pl(px(4.0))
+                    .when(is_rtl, |el| el.pr(px(4.0)).justify_end())
+                    .when(!is_rtl, |el| el.pl(px(4.0)))
                     .flex()
                     .items_center()
                     .child(render_button(
@@ -2255,14 +2341,17 @@ fn render_section_content(
         }
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn render_timeline_entry(
     workspace: &WorkspaceView,
     sec: &CvSection,
     entry: &TimelineEntry,
     is_child: bool,
+    language: CvLanguage,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = language.is_rtl();
     let entry_open = workspace
         .expanded_entries
         .get(&entry.id)
@@ -2292,21 +2381,7 @@ fn render_timeline_entry(
     let total_bullets = entry.bullets.len();
     let secondary_text = entry.secondary_heading.clone().unwrap_or_default();
 
-    let date_text = if entry.is_current {
-        if entry.start_date.is_empty() {
-            "Present".to_string()
-        } else {
-            format!("{} – Present", entry.start_date)
-        }
-    } else if let Some(end) = &entry.end_date {
-        if entry.start_date.is_empty() {
-            end.clone()
-        } else {
-            format!("{} – {}", entry.start_date, end)
-        }
-    } else {
-        entry.start_date.clone()
-    };
+    let date_text = entry.date_range_for(language);
 
     let hover_border = theme.border_control;
     let collapsed_hover_bg = theme.hover;
@@ -2316,11 +2391,14 @@ fn render_timeline_entry(
             .flex_shrink_0()
             .when(!stack_entry_hdr, |el| el.mt(px(-5.0)))
             .when(stack_entry_hdr, |el| {
-                el.pl(px(if pane_w < 380.0 { 0.0 } else { 50.0 }))
+                let indent = px(if pane_w < 380.0 { 0.0 } else { 50.0 });
+                el.when(is_rtl, |d| d.pr(indent).justify_end())
+                    .when(!is_rtl, |d| d.pl(indent))
                     .pt(px(2.0))
                     .flex_wrap()
             })
             .flex()
+            .when(is_rtl, |el| el.flex_row_reverse())
             .items_center()
             .gap(px(4.0))
             .when(!date_text.trim().is_empty(), |el| {
@@ -2359,6 +2437,8 @@ fn render_timeline_entry(
                 format!("chevron-entry-{}", entry.id),
                 if entry_open {
                     IconName::Down
+                } else if is_rtl {
+                    IconName::ChevronLeft
                 } else {
                     IconName::Chevron
                 },
@@ -2441,6 +2521,7 @@ fn render_timeline_entry(
                     .w_full()
                     .min_w_0()
                     .flex()
+                    .when(is_rtl, |el| el.flex_row_reverse())
                     .items_start()
                     .justify_between()
                     .gap(px(10.0))
@@ -2449,6 +2530,7 @@ fn render_timeline_entry(
                             .flex_1()
                             .min_w_0()
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_start()
                             .gap(px(8.0))
                             // Paired drag grip + Level 2 Accent checkbox optically centered on 9px cap/x-height axis
@@ -2458,6 +2540,7 @@ fn render_timeline_entry(
                                     .h(px(20.0))
                                     .mt(px(-1.0))
                                     .flex()
+                                    .when(is_rtl, |el| el.flex_row_reverse())
                                     .items_center()
                                     .gap(px(4.0))
                                     .child(render_drag_handle(
@@ -2506,6 +2589,7 @@ fn render_timeline_entry(
                                             this.toggle_entry_expand(entry_id_open);
                                             cx.notify();
                                         }))
+                                        .when(is_rtl, |el| el.text_right())
                                         .text_size(px(14.0))
                                         .line_height(px(20.0))
                                         .font_weight(FontWeight::BOLD)
@@ -2521,9 +2605,7 @@ fn render_timeline_entry(
                                         }),
                                 ),
                             )
-                            .when(!entry.enabled, |el| {
-                                el.child(render_hidden_pill(theme))
-                            }),
+                            .when(!entry.enabled, |el| el.child(render_hidden_pill(theme))),
                     )
                     .when_some(
                         if !stack_entry_hdr {
@@ -2541,8 +2623,8 @@ fn render_timeline_entry(
                         .id(el_id(format!("entry-subtitle-{}", entry.id)))
                         .w_full()
                         .min_w_0()
-                        .pl(px(50.0))
-                        .pr(px(4.0))
+                        .when(is_rtl, |d| d.pr(px(50.0)).pl(px(4.0)).text_right())
+                        .when(!is_rtl, |d| d.pl(px(50.0)).pr(px(4.0)))
                         .cursor_pointer()
                         .rounded(px(RADIUS_SM))
                         .hover(|s| s.opacity(0.86))
@@ -2571,8 +2653,8 @@ fn render_timeline_entry(
             .min_w_0()
             .flex()
             .flex_col()
-            .pl(px(child_indent))
-            .pr(px(14.0))
+            .when(is_rtl, |el| el.pr(px(child_indent)).pl(px(14.0)))
+            .when(!is_rtl, |el| el.pl(px(child_indent)).pr(px(14.0)))
             .pt(px(8.0))
             .pb(px(10.0))
             .border_t_1()
@@ -2584,6 +2666,7 @@ fn render_timeline_entry(
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
+                    .when(is_rtl, |el| el.text_right())
                     .text_size(px(TEXT_BASE))
                     .text_color(theme.muted)
                     .child("No achievements added yet."),
@@ -2600,6 +2683,7 @@ fn render_timeline_entry(
                     item,
                     is_child,
                     entry_visible,
+                    is_rtl,
                     theme.entry_tray,
                     theme,
                     cx,
@@ -2611,7 +2695,8 @@ fn render_timeline_entry(
         bullets_div = bullets_div.child(
             div()
                 .pt(px(6.0))
-                .pl(px(4.0))
+                .when(is_rtl, |el| el.pr(px(4.0)).justify_end())
+                .when(!is_rtl, |el| el.pl(px(4.0)))
                 .flex()
                 .items_center()
                 .child(render_button(
@@ -2642,6 +2727,7 @@ fn render_bullet_row(
     item: &BulletItem,
     is_child: bool,
     parent_visible: bool,
+    is_rtl: bool,
     tray_bg: Rgba,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
@@ -2708,6 +2794,7 @@ fn render_bullet_row(
     block = block.child(
         div()
             .flex()
+            .when(is_rtl, |el| el.flex_row_reverse())
             .items_start()
             .justify_between()
             .gap(px(10.0))
@@ -2717,6 +2804,7 @@ fn render_bullet_row(
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .when(is_rtl, |el| el.flex_row_reverse())
                     .items_start()
                     .gap(px(8.0))
                     .child(
@@ -2725,6 +2813,7 @@ fn render_bullet_row(
                             .h(px(20.0))
                             .mt(px(-1.0))
                             .flex()
+                            .when(is_rtl, |el| el.flex_row_reverse())
                             .items_center()
                             .gap(px(4.0))
                             .child(render_drag_handle(
@@ -2763,6 +2852,7 @@ fn render_bullet_row(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .when(is_rtl, |el| el.text_right())
                             .text_size(px(TEXT_BASE))
                             .line_height(px(20.0))
                             .text_color(if bullet_visible {
@@ -2779,6 +2869,7 @@ fn render_bullet_row(
                     .flex_shrink_0()
                     .mt(px(-5.0))
                     .flex()
+                    .when(is_rtl, |el| el.flex_row_reverse())
                     .items_center()
                     .gap(px(4.0))
                     .when(is_child, |el| {
@@ -2838,6 +2929,7 @@ fn render_bullet_row(
             workspace,
             &prop,
             "AI PROPOSAL",
+            is_rtl,
             theme,
             cx,
         ));

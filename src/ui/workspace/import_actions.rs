@@ -61,11 +61,12 @@ impl WorkspaceView {
                 match parsed {
                     Ok(draft) => {
                         let suggested_title = draft.suggested_title.clone();
+                        let line_count = draft.lines.len();
                         view.import_title_input.update(cx, |input, cx| {
                             input.set_value(suggested_title);
                             cx.notify();
                         });
-                        view.import_lines_scroll.set_offset(point(px(0.0), px(0.0)));
+                        view.import_lines_list_state.reset(line_count);
                         view.import_preview_scroll
                             .set_offset(point(px(0.0), px(0.0)));
                         view.import_draft = Some(draft);
@@ -84,57 +85,55 @@ impl WorkspaceView {
 
     pub fn set_import_line_role(&mut self, index: usize, role: ImportLineRole) {
         if let Some(draft) = self.import_draft.as_mut() {
+            let old_len = draft.lines.len();
             draft.set_line_role(index, role);
+            let new_len = draft.lines.len();
+            if index < old_len {
+                self.import_lines_list_state
+                    .splice(index..old_len, new_len.saturating_sub(index));
+            }
         }
     }
 
     pub fn set_import_section_kind(&mut self, index: usize, kind: ImportSectionKind) {
-        if let Some(draft) = self.import_draft.as_mut() {
+        if let Some(draft) = self.import_draft.as_mut()
+            && index < draft.lines.len()
+        {
             draft.set_section_kind(index, kind);
+            self.import_lines_list_state.splice(index..(index + 1), 1);
         }
     }
 
     pub fn merge_import_line_up(&mut self, index: usize) {
-        if let Some(draft) = self.import_draft.as_mut() {
-            draft.merge_line_up(index);
+        if let Some(draft) = self.import_draft.as_mut()
+            && draft.merge_line_up(index)
+        {
+            self.import_lines_list_state
+                .splice((index - 1)..(index + 1), 1);
         }
     }
 
     pub fn skip_import_header_lines(&mut self) {
         if let Some(draft) = self.import_draft.as_mut() {
+            let old_len = draft.lines.len();
             draft.skip_all_above_first_section();
+            self.import_lines_list_state
+                .splice(0..old_len, draft.lines.len());
+        }
+    }
+
+    pub fn set_import_language(&mut self, language: CvLanguage) {
+        if let Some(draft) = self.import_draft.as_mut() {
+            draft.set_target_language(language);
         }
     }
 
     pub fn reset_import_auto_detect(&mut self) {
         if let Some(draft) = self.import_draft.as_mut() {
+            let old_len = draft.lines.len();
             draft.reset_to_auto();
-        }
-    }
-
-    pub fn scroll_import_lines_by(&mut self, dy: Pixels, cx: &mut Context<Self>) {
-        let cur = self.import_lines_scroll.offset();
-        let max_y = self.import_lines_scroll.max_offset().height;
-        if max_y <= px(0.5) {
-            return;
-        }
-        let next_y = (cur.y + dy).clamp(-max_y, px(0.0));
-        if (next_y - cur.y).abs() > px(0.1) {
-            self.import_lines_scroll.set_offset(point(cur.x, next_y));
-            cx.notify();
-        }
-    }
-
-    pub fn scroll_import_preview_by(&mut self, dy: Pixels, cx: &mut Context<Self>) {
-        let cur = self.import_preview_scroll.offset();
-        let max_y = self.import_preview_scroll.max_offset().height;
-        if max_y <= px(0.5) {
-            return;
-        }
-        let next_y = (cur.y + dy).clamp(-max_y, px(0.0));
-        if (next_y - cur.y).abs() > px(0.1) {
-            self.import_preview_scroll.set_offset(point(cur.x, next_y));
-            cx.notify();
+            self.import_lines_list_state
+                .splice(0..old_len, draft.lines.len());
         }
     }
 
@@ -166,6 +165,7 @@ impl WorkspaceView {
                 self.current_view = WorkspaceViewPage::Editor;
                 self.active_dialog = None;
                 self.import_draft = None;
+                self.import_lines_list_state.reset(0);
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
                 self.notify(format!(
@@ -339,8 +339,7 @@ impl WorkspaceView {
             Ok(()) => {
                 let mut removed_ids = child_ids.clone();
                 removed_ids.push(id);
-                self.documents
-                    .retain(|d| !removed_ids.contains(&d.id));
+                self.documents.retain(|d| !removed_ids.contains(&d.id));
                 for rid in &removed_ids {
                     self.proposals.remove(rid);
                     self.ats_scores.remove(rid);
@@ -417,5 +416,4 @@ impl WorkspaceView {
             }
         }
     }
-
 }

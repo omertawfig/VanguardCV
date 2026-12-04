@@ -436,7 +436,10 @@ fn deep_clone_body(body: &SanitizedCvBody) -> SanitizedCvBody {
             }
         })
         .collect();
-    SanitizedCvBody { sections }
+    SanitizedCvBody {
+        language: body.language,
+        sections,
+    }
 }
 
 /// A representative Root CV mirroring the reference photo structure.
@@ -448,6 +451,7 @@ pub fn sample_root_document() -> CvDocument {
         email: Some("alex.morgan@example.com".to_string()),
         phone: Some("+1 555 010 4242".to_string()),
         location: Some("Remote".to_string()),
+        contact_field_order: crate::contracts::default_contact_field_order(),
         social_links: vec![SocialLink {
             id: Uuid::new_v4(),
             platform: "GitHub".to_string(),

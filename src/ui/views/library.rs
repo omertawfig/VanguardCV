@@ -60,7 +60,7 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
 
     let sort_docs = |items: &mut Vec<&CvDocument>| match workspace.library_sort {
         LibrarySort::Name => items.sort_by(|a, b| a.title.cmp(&b.title)),
-        LibrarySort::LastEdited => items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
+        LibrarySort::LastEdited => items.sort_by_key(|a| std::cmp::Reverse(a.updated_at)),
     };
 
     let mut visible_masters: Vec<&CvDocument> = masters

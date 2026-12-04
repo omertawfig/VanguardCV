@@ -2,9 +2,9 @@
 //!
 //! Responsibilities:
 //! 1. Automatically classify extracted DOCX/PDF lines into `Skip`, `Section`,
-//!    `Entry`, `EntrySubheading`, or `Point`.
-//! 2. Recognize VanguardCV's own Classic Serif output (`classic_serif.typ`) as
-//!    well as standard resume formats.
+//!    `Entry`, `EntrySubheading`, or `Point` (supporting both English and Arabic CVs).
+//! 2. Recognize VanguardCV's own Classic Serif output (`classic_serif.typ` and
+//!    `classic_arabic.typ`) as well as standard English & Arabic resume formats.
 //! 3. Strictly exclude the personal information header at the top of the CV so
 //!    PII is never parsed or populated into `PiiContactHeader`.
 //! 4. Deterministically compile the user-verified line roles into a clean
@@ -16,25 +16,33 @@ use regex::Regex;
 use uuid::Uuid;
 
 use crate::contracts::{
-    BulletItem, CvSection, SanitizedCvBody, SectionKind, SkillCategoryItem, TimelineEntry,
+    BulletItem, CvLanguage, CvSection, SanitizedCvBody, SectionKind, SkillCategoryItem,
+    TimelineEntry,
 };
 
+use super::arabic::normalize_arabic_match_key;
 use super::{ExtractedLine, ImportLine, ImportLineRole, ImportSectionKind};
+
+const DIGIT: &str = r"[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]";
+const ARABIC_MONTHS: &str = r"(?:يناير|فبراير|مارس|[أإا]بريل|مايو|يوني[وه]|يولي[وه]|[أإا]غسطس|سبتمبر|[أإا]كتوبر|نوفمبر|ديسمبر|كانون\s+الثاني|شباط|[آأا]ذار|نيسان|[أا]يار|حزيران|تموز|[آأا]ب|[أإا]يلول|تشرين\s+ال[أا]ول|تشرين\s+الثاني|كانون\s+ال[أا]ول)";
+const ENGLISH_MONTHS: &str = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+const CURRENT_WORDS: &str = r"(?:Currently|Current|Present|Now|Ongoing|Today|حالي[اًًا]*|حتى\s+ال[آأا]ن|[إا]لى\s+ال[آأا]ن|الوقت\s+الحالي|مستمر|الحالي|ال[آأا]ن)";
 
 fn date_range_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        // Matches:
+        // Matches English and Arabic date ranges, including Arabic-Indic digits:
         // - "Mar 2021 - (Currently)" / "Apr 2020 – Feb 2021" / "Jan 2020 to Present"
+        // - "أبريل 2022 - (حالياً)" / "يناير ٢٠٢٠ إلى الآن" / "2019 - 2023"
         // - "04/2020 - 02/2021" / "2020-04 - Present"
-        // - "2019 - 2023" / "2021 – Present" / "(2018 - 2022)"
-        let month = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
-        let point = format!(r"(?:{month}\.?\s+\d{{4}}|\d{{1,2}}/\d{{4}}|\d{{4}}-\d{{2}}|\d{{4}})");
-        let end_point = format!(
-            r"(?:\(?\s*(?:Currently|Current|Present|Now|Ongoing|Today)\s*\)?|{point})"
+        let month = format!(r"(?:{ENGLISH_MONTHS}|{ARABIC_MONTHS})");
+        let point = format!(
+            r"(?:{month}\.?\s+{DIGIT}{{4}}|{DIGIT}{{1,2}}/{DIGIT}{{4}}|{DIGIT}{{4}}-{DIGIT}{{2}}|{DIGIT}{{4}})"
         );
+        let end_point = format!(r"(?:\(?\s*{CURRENT_WORDS}\s*\)?|{point})");
+        let sep = r"(?:[-–—]|\bto\b|[إا]لى|حتى|لغاية)";
         let pattern = format!(
-            r"(?i)\(?\s*(?P<start>{point})\s*(?:[-–—]|\bto\b)\s*(?P<end>{end_point})\s*\)?"
+            r"(?i)\(?\s*(?P<start>{point})\s*{sep}\s*(?P<end>{end_point})\s*\)?"
         );
         Regex::new(&pattern).expect("valid date range regex")
     })
@@ -44,10 +52,11 @@ fn standalone_end_year_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         // Matches a trailing month+year or 4-digit graduation/project year at the
-        // end of an entry header line, e.g. "B.S. Computer Science   May 2020" or "MIT   2022".
-        let month = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+        // end of an entry header line, e.g. "B.S. Computer Science   May 2020" or "جامعة الملك سعود   2022".
+        let month = format!(r"(?:{ENGLISH_MONTHS}|{ARABIC_MONTHS})");
+        let year = r"(?:(?:19|20)[0-9]{2}|(?:١٩|٢٠)[\u{0660}-\u{0669}]{2})";
         let pattern = format!(
-            r"(?i)(?:\s{{2,}}|\s*[|·•,]\s*|\s+\()(?P<date>(?:{month}\.?\s+)?(?:19|20)\d{{2}})\)?\s*$"
+            r"(?i)(?:\s{{2,}}|\s*[|·•,،]\s*|\s+\()(?P<date>(?:{month}\.?\s+)?{year})\)?\s*$"
         );
         Regex::new(&pattern).expect("valid standalone date regex")
     })
@@ -63,8 +72,11 @@ fn email_regex() -> &'static Regex {
 fn phone_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?:\+?\d{1,3}[\s.\-]?)?(?:\(?\d{3}\)?[\s.\-])\d{3}[\s.\-]\d{4}")
-            .expect("valid phone regex")
+        // Matches US/EU and Middle East / international phone numbers (ASCII & Arabic-Indic digits).
+        let pattern = format!(
+            r"(?:\+?{DIGIT}{{1,3}}[\s.\-]?)?(?:\(?{DIGIT}{{2,4}}\)?[\s.\-]){DIGIT}{{3,4}}[\s.\-]{DIGIT}{{3,4}}|\+{DIGIT}{{1,3}}[\s.\-]?{DIGIT}{{8,12}}"
+        );
+        Regex::new(&pattern).expect("valid phone regex")
     })
 }
 
@@ -76,20 +88,20 @@ fn url_or_social_regex() -> &'static Regex {
     })
 }
 
-/// Checks if a line contains a recognizable CV date range (e.g. `Mar 2021 - (Currently)`).
+/// Checks if a line contains a recognizable CV date range (e.g. `Mar 2021 - (Currently)` or `أبريل 2022 - (حالياً)`).
 pub(crate) fn line_contains_date_range(text: &str) -> bool {
     date_range_regex().is_match(text)
 }
 
-/// Returns the canonical `ImportSectionKind` if `text` matches a known CV section title.
+/// Returns the canonical `ImportSectionKind` if `text` matches a known English or Arabic CV section title.
 pub fn match_known_section_heading(text: &str) -> Option<ImportSectionKind> {
     let cleaned = normalize_heading_key(text);
-    if cleaned.is_empty() || cleaned.len() > 48 {
+    if cleaned.is_empty() || cleaned.chars().count() > 48 {
         return None;
     }
 
     match cleaned.as_str() {
-        // Summary / Profile
+        // English — Summary / Profile
         "summary"
         | "professional summary"
         | "executive summary"
@@ -101,9 +113,26 @@ pub fn match_known_section_heading(text: &str) -> Option<ImportSectionKind> {
         | "career objective"
         | "about"
         | "about me"
-        | "overview" => Some(ImportSectionKind::Summary),
+        | "overview"
+        // Arabic (normalized: أ/إ/آ -> ا, ة -> ه, ى -> ي)
+        | "الملخص"
+        | "ملخص"
+        | "الملخص المهني"
+        | "ملخص مهني"
+        | "الملخص التنفيذي"
+        | "نبذه عني"
+        | "نبذه شخصيه"
+        | "نبذه مهنيه"
+        | "نبذه مختصره"
+        | "الهدف الوظيفي"
+        | "الهدف المهني"
+        | "الملف الشخصي"
+        | "ملف شخصي"
+        | "نظره عامه"
+        | "عني"
+        | "السيره المختصره" => Some(ImportSectionKind::Summary),
 
-        // Timeline (Experience, Education, Projects, Leadership)
+        // English — Timeline (Experience, Education, Projects, Leadership)
         "experience"
         | "work experience"
         | "professional experience"
@@ -128,9 +157,37 @@ pub fn match_known_section_heading(text: &str) -> Option<ImportSectionKind> {
         | "volunteer experience"
         | "leadership"
         | "leadership experience"
-        | "extracurricular activities" => Some(ImportSectionKind::Timeline),
+        | "extracurricular activities"
+        // Arabic — Timeline
+        | "الخبره"
+        | "الخبرات"
+        | "الخبره المهنيه"
+        | "الخبرات المهنيه"
+        | "الخبره العمليه"
+        | "الخبرات العمليه"
+        | "خبرات العمل"
+        | "تاريخ العمل"
+        | "السجل الوظيفي"
+        | "التدرج الوظيفي"
+        | "التدريب العملي"
+        | "التعليم"
+        | "التعليم والموهلات"
+        | "الموهلات العلميه"
+        | "الموهلات الاكاديميه"
+        | "الموهلات"
+        | "الدراسه"
+        | "التحصيل العلمي"
+        | "المشاريع"
+        | "ابرز المشاريع"
+        | "المشاريع التقنيه"
+        | "مشاريع مختاره"
+        | "العمل التطوعي"
+        | "التطوع"
+        | "الخبرات التطوعيه"
+        | "الخبره البحثيه"
+        | "القياده والانشطه" => Some(ImportSectionKind::Timeline),
 
-        // Categorized Skills
+        // English — Categorized Skills
         "skills"
         | "technical skills"
         | "skills and others"
@@ -147,9 +204,25 @@ pub fn match_known_section_heading(text: &str) -> Option<ImportSectionKind> {
         | "tools and technologies"
         | "tools & technologies"
         | "areas of expertise"
-        | "expertise" => Some(ImportSectionKind::Skills),
+        | "expertise"
+        // Arabic — Categorized Skills
+        | "المهارات"
+        | "مهارات"
+        | "المهارات التقنيه"
+        | "المهارات الفنيه"
+        | "المهارات الشخصيه"
+        | "المهارات وغيرها"
+        | "المهارات والقدرات"
+        | "المهارات الاساسيه"
+        | "المهارات والادوات"
+        | "المهارات والتقنيات"
+        | "الكفاءات"
+        | "الكفاءات الاساسيه"
+        | "التقنيات"
+        | "التقنيات والادوات"
+        | "مجالات الخبره" => Some(ImportSectionKind::Skills),
 
-        // Simple Bullet Lists
+        // English — Simple Bullet Lists
         "certifications"
         | "certificates"
         | "licenses and certifications"
@@ -173,7 +246,30 @@ pub fn match_known_section_heading(text: &str) -> Option<ImportSectionKind> {
         | "languages"
         | "interests"
         | "additional information"
-        | "activities" => Some(ImportSectionKind::Bullets),
+        | "activities"
+        // Arabic — Simple Bullet Lists
+        | "الشهادات"
+        | "الشهادات المهنيه"
+        | "الشهادات والدورات"
+        | "الشهادات والتراخيص"
+        | "الدورات"
+        | "الدورات التدريبيه"
+        | "التدريب"
+        | "التدريب والدورات"
+        | "الجوائز"
+        | "الجوائز والتكريمات"
+        | "التكريمات والجوائز"
+        | "الاوسمه والجوائز"
+        | "الانجازات"
+        | "ابرز الانجازات"
+        | "المنشورات"
+        | "الابحاث والمنشورات"
+        | "براءات الاختراع"
+        | "اللغات"
+        | "الاهتمامات"
+        | "الهوايات"
+        | "معلومات اضافيه"
+        | "الانشطه" => Some(ImportSectionKind::Bullets),
 
         _ => None,
     }
@@ -183,11 +279,11 @@ pub(crate) fn is_known_section_heading_text(text: &str) -> bool {
     match_known_section_heading(text).is_some()
 }
 
-/// If `line` starts with a known uppercase/canonical section heading glued directly
-/// onto the next line's content (e.g. `PROFESSIONAL EXPERIENCEIndependent...` or
-/// `HONORS AND AWARDS: • Top 1%...`), returns `(heading, remainder)`.
+/// If `line` starts with a known uppercase/canonical English or Arabic section heading
+/// glued directly onto the next line's content (e.g. `PROFESSIONAL EXPERIENCEIndependent...`,
+/// `HONORS AND AWARDS: • Top 1%...`, or `الخبرات المهنية: شركة...`), returns `(heading, remainder)`.
 pub(crate) fn split_known_section_heading_prefix(line: &str) -> Option<(&str, &str)> {
-    const PREFIXES: &[&str] = &[
+    const ENGLISH_PREFIXES: &[&str] = &[
         "PROFESSIONAL EXPERIENCE",
         "LICENSES AND CERTIFICATIONS",
         "LICENSES & CERTIFICATIONS",
@@ -267,13 +363,48 @@ pub(crate) fn split_known_section_heading_prefix(line: &str) -> Option<(&str, &s
         "AWARDS",
     ];
 
+    const ARABIC_PREFIXES: &[&str] = &[
+        "الجوائز والتكريمات",
+        "الشهادات المهنية",
+        "الشهادات والدورات",
+        "الدورات التدريبية",
+        "المؤهلات العلمية",
+        "المؤهلات الأكاديمية",
+        "الخبرات المهنية",
+        "الخبرة المهنية",
+        "الخبرات العملية",
+        "الخبرة العملية",
+        "المهارات التقنية",
+        "المهارات وغيرها",
+        "المهارات الفنية",
+        "الملخص المهني",
+        "الملخص التنفيذي",
+        "الهدف الوظيفي",
+        "العمل التطوعي",
+        "أبرز الإنجازات",
+        "أبرز المشاريع",
+        "معلومات إضافية",
+        "نبذة عني",
+        "الملخص",
+        "الخبرات",
+        "التعليم",
+        "المهارات",
+        "الشهادات",
+        "الدورات",
+        "المشاريع",
+        "الجوائز",
+        "الإنجازات",
+        "اللغات",
+    ];
+
     let trimmed = line.trim();
-    for &prefix in PREFIXES {
+    if is_known_section_heading_text(trimmed) {
+        return None;
+    }
+    for &prefix in ENGLISH_PREFIXES {
         if trimmed.len() <= prefix.len() || !trimmed.is_char_boundary(prefix.len()) {
             continue;
         }
-        // Match exact uppercase prefix (typical of VanguardCV / resume PDFs) OR
-        // case-insensitive prefix followed explicitly by `:` or `•`.
         let head = &trimmed[..prefix.len()];
         let rest = &trimmed[prefix.len()..];
         let exact_upper = head == prefix;
@@ -282,14 +413,11 @@ pub(crate) fn split_known_section_heading_prefix(line: &str) -> Option<(&str, &s
         if !exact_upper && !ci_with_delim {
             continue;
         }
-        // Make sure we didn't split mid-word in lowercase/same-case text:
-        // Valid boundaries: `:`, `•`, whitespace, or transition from UPPERCASE to TitleCase (`EXPERIENCEIndependent`).
         let first_rest = rest.chars().next()?;
         let valid_boundary = first_rest == ':'
             || first_rest == '•'
             || first_rest.is_whitespace()
-            || (exact_upper
-                && rest.chars().nth(1).is_some_and(|c| c.is_lowercase()));
+            || (exact_upper && rest.chars().nth(1).is_some_and(|c| c.is_lowercase()));
         if !valid_boundary {
             continue;
         }
@@ -298,10 +426,30 @@ pub(crate) fn split_known_section_heading_prefix(line: &str) -> Option<(&str, &s
             return Some((head, remainder));
         }
     }
+
+    for &prefix in ARABIC_PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let Some(first_rest) = rest.chars().next() else {
+                continue;
+            };
+            // Require explicit delimiter (`:` or `•`) or multi-space gap after Arabic heading
+            // so normal prose starting with e.g. "المهارات ..." isn't split accidentally.
+            let valid_boundary =
+                first_rest == ':' || rest.trim_start().starts_with('•') || rest.starts_with("   ");
+            if !valid_boundary {
+                continue;
+            }
+            let remainder = rest.trim_start_matches(':').trim_start();
+            if !remainder.is_empty() {
+                return Some((&trimmed[..prefix.len()], remainder));
+            }
+        }
+    }
+
     None
 }
 
-/// Infers a sensible `ImportSectionKind` for ANY user-designated section title.
+/// Infers a sensible `ImportSectionKind` for ANY user-designated English or Arabic section title.
 pub fn infer_section_kind_for_title(title: &str) -> ImportSectionKind {
     if let Some(exact) = match_known_section_heading(title) {
         return exact;
@@ -311,6 +459,9 @@ pub fn infer_section_kind_for_title(title: &str) -> ImportSectionKind {
         || key.contains("profile")
         || key.contains("objective")
         || key.contains("about")
+        || key.contains("ملخص")
+        || key.contains("نبذه")
+        || key.contains("هدف")
     {
         return ImportSectionKind::Summary;
     }
@@ -319,6 +470,9 @@ pub fn infer_section_kind_for_title(title: &str) -> ImportSectionKind {
         || key.contains("competenc")
         || key.contains("tool")
         || key.contains("stack")
+        || key.contains("مهار")
+        || key.contains("كفاء")
+        || key.contains("تقني")
     {
         return ImportSectionKind::Skills;
     }
@@ -330,6 +484,13 @@ pub fn infer_section_kind_for_title(title: &str) -> ImportSectionKind {
         || key.contains("career")
         || key.contains("intern")
         || key.contains("research")
+        || key.contains("خبر")
+        || key.contains("تعليم")
+        || key.contains("موهل")
+        || key.contains("مشاريع")
+        || key.contains("مشروع")
+        || key.contains("وظيف")
+        || key.contains("تطوع")
     {
         return ImportSectionKind::Timeline;
     }
@@ -337,24 +498,46 @@ pub fn infer_section_kind_for_title(title: &str) -> ImportSectionKind {
 }
 
 fn normalize_heading_key(text: &str) -> String {
-    text.trim()
+    let base = text
+        .trim()
         .trim_end_matches(':')
         .trim_matches(|c: char| matches!(c, '—' | '–' | '-' | '•' | '*' | '_'))
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    if CvLanguage::contains_arabic(&base) {
+        normalize_arabic_match_key(&base)
+    } else {
+        base
+    }
 }
 
-/// Detects whether a line looks like contact/PII information (email, phone, URL, contact pipe bar).
+/// Detects whether a line looks like contact/PII information (email, phone, URL, contact pipe bar,
+/// or Arabic contact labels like `البريد الإلكتروني:` / `الهاتف:` / `الجوال:`).
 fn looks_like_contact_pii(text: &str) -> bool {
     let t = text.trim();
     if email_regex().is_match(t) || phone_regex().is_match(t) || url_or_social_regex().is_match(t) {
         return true;
     }
     // Pipe-separated contact lines such as "Remote — EU/US | linkedin.com/in/..."
-    if t.matches('|').count() >= 2 && t.len() <= 140 {
+    // or "الرياض | +966 55 123 4567 | ahmed@example.sa"
+    if t.matches('|').count() >= 2 && t.chars().count() <= 140 {
         return true;
+    }
+    // Explicit Arabic contact prefixes in the top personal info block
+    if CvLanguage::contains_arabic(t) && t.chars().count() <= 90 {
+        let key = normalize_arabic_match_key(t);
+        if key.starts_with("البريد الالكتروني")
+            || key.starts_with("الهاتف")
+            || key.starts_with("الجوال")
+            || key.starts_with("رقم الهاتف")
+            || key.starts_with("رقم الجوال")
+            || key.starts_with("العنوان:")
+            || key.starts_with("الموقع:")
+        {
+            return true;
+        }
     }
     false
 }
@@ -362,7 +545,8 @@ fn looks_like_contact_pii(text: &str) -> bool {
 /// Heuristic: does this extracted line look like an unrecognized/custom section heading?
 fn looks_like_custom_section_heading(line: &ExtractedLine, idx: usize) -> bool {
     let t = line.text.trim();
-    if t.len() < 3 || t.len() > 50 {
+    let char_len = t.chars().count();
+    if !(3..=50).contains(&char_len) {
         return false;
     }
     if line.is_list_item || line.is_table_row {
@@ -371,7 +555,7 @@ fn looks_like_custom_section_heading(line: &ExtractedLine, idx: usize) -> bool {
     if looks_like_contact_pii(t) || line_contains_date_range(t) {
         return false;
     }
-    if t.ends_with('.') || t.contains(',') || t.contains(':') {
+    if t.ends_with('.') || t.contains(',') || t.contains('،') || t.contains(':') {
         return false;
     }
     // Don't mistake the very first line (usually the candidate's name in big/bold text)
@@ -387,13 +571,13 @@ fn looks_like_custom_section_heading(line: &ExtractedLine, idx: usize) -> bool {
     if line.is_heading {
         return true;
     }
-    if line.has_bottom_border && (line.is_bold || line.is_all_caps) {
+    if line.has_bottom_border
+        && (line.is_bold || line.is_all_caps || CvLanguage::contains_arabic(t))
+    {
         return true;
     }
     if line.is_all_caps && t.chars().filter(|c| c.is_alphabetic()).count() >= 4 {
-        // Avoid misclassifying 1-word tech acronyms inside a body as headings if short,
-        // unless it's bold or at least 5 letters.
-        return line.is_bold || t.len() >= 5;
+        return line.is_bold || char_len >= 5;
     }
     false
 }
@@ -401,22 +585,29 @@ fn looks_like_custom_section_heading(line: &ExtractedLine, idx: usize) -> bool {
 /// Classifies extracted lines using the default parser, returning:
 /// `(classified_lines, detected_vanguard_format)`.
 pub fn classify_lines(raw_lines: Vec<ExtractedLine>) -> (Vec<ImportLine>, bool) {
-    // 1. Detect VanguardCV's own Classic Serif output cues:
-    //    - Uppercase known section headings (e.g., "PROFESSIONAL EXPERIENCE")
-    //    - "(Currently)" marker or "• Label:" skills format or pipe-separated contact header
-    let has_currently_marker = raw_lines
-        .iter()
-        .any(|l| l.text.contains("(Currently)") || l.text.contains("- (Currently)"));
+    // 1. Detect VanguardCV's own Classic Serif output cues (English LTR & Arabic RTL):
+    let has_currently_marker = raw_lines.iter().any(|l| {
+        l.text.contains("(Currently)")
+            || l.text.contains("- (Currently)")
+            || l.text.contains("(حالياً)")
+            || l.text.contains("(حاليًا)")
+    });
     let uppercase_known_sections = raw_lines
         .iter()
         .filter(|l| l.is_all_caps && match_known_section_heading(&l.text).is_some())
+        .count();
+    let arabic_known_sections = raw_lines
+        .iter()
+        .filter(|l| {
+            CvLanguage::contains_arabic(&l.text) && match_known_section_heading(&l.text).is_some()
+        })
         .count();
     let has_pipe_contact_top = raw_lines
         .iter()
         .take(5)
         .any(|l| l.text.contains(" | ") && looks_like_contact_pii(&l.text));
 
-    let detected_vanguard_format = uppercase_known_sections >= 2
+    let detected_vanguard_format = (uppercase_known_sections >= 2 || arabic_known_sections >= 2)
         && (has_currently_marker || has_pipe_contact_top);
 
     // 2. First pass: locate section start indices so we cleanly isolate the top
@@ -444,7 +635,9 @@ pub fn classify_lines(raw_lines: Vec<ExtractedLine>) -> (Vec<ImportLine>, bool) 
                 .map(|(i, _)| *i)
                 .unwrap_or(raw_lines.len());
             let body_slice = &raw_lines[(start_idx + 1).min(raw_lines.len())..end_idx];
-            let has_colon_categories = body_slice.iter().any(|l| split_skill_category(&l.text).is_some());
+            let has_colon_categories = body_slice
+                .iter()
+                .any(|l| split_skill_category(&l.text).is_some());
             if !body_slice.is_empty() && !has_colon_categories {
                 section_starts[s_pos].1 = ImportSectionKind::Bullets;
             }
@@ -528,8 +721,6 @@ fn looks_like_top_name_or_headline(lines: &[ExtractedLine], idx: usize) -> bool 
     if idx > 2 {
         return false;
     }
-    // If there is a contact/PII line shortly below `idx` (within the top 6 lines),
-    // `idx` is part of the personal info header.
     lines
         .iter()
         .enumerate()
@@ -540,32 +731,44 @@ fn looks_like_top_name_or_headline(lines: &[ExtractedLine], idx: usize) -> bool 
 
 fn classify_timeline_line(line: &ExtractedLine, prev_was_entry: bool) -> ImportLineRole {
     let t = line.text.trim();
+    let char_len = t.chars().count();
     if line.is_list_item {
         return ImportLineRole::Point;
     }
     if line_contains_date_range(t) || standalone_end_year_regex().is_match(t) {
         return ImportLineRole::Entry;
     }
-    // Line immediately following an Entry that looks like a job title / degree
-    // (e.g. VanguardCV's `Security Researcher` directly below `Independent Bug Bounty Research   Mar 2021 - (Currently)`).
     if prev_was_entry
-        && t.len() <= 92
+        && char_len <= 92
         && !t.ends_with('.')
         && (line.is_bold || t.split_whitespace().count() <= 11)
     {
         return ImportLineRole::EntrySubheading;
     }
-    // A short bold or table line without sentence punctuation inside a Timeline section
-    // is very likely an entry header (even if dates were omitted).
-    if (line.is_bold || line.is_table_row) && t.len() <= 85 && !t.ends_with('.') {
+    if (line.is_bold || line.is_table_row) && char_len <= 85 && !t.ends_with('.') {
         return ImportLineRole::Entry;
     }
     ImportLineRole::Point
 }
 
 /// Deterministically builds a `SanitizedCvBody` from the current (auto or user-edited) lines.
-pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
+pub fn build_body_from_lines(lines: &[ImportLine], language: CvLanguage) -> SanitizedCvBody {
     let mut sections: Vec<CvSection> = Vec::new();
+    let default_exp_title = if language.is_rtl() {
+        "الخبرات المهنية"
+    } else {
+        "Experience"
+    };
+    let default_bullets_title = if language.is_rtl() {
+        "أبرز النقاط"
+    } else {
+        "Highlights"
+    };
+    let default_general = if language.is_rtl() {
+        "عام"
+    } else {
+        "General"
+    };
 
     for line in lines {
         let text = line.text.trim();
@@ -587,9 +790,9 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
                     ImportSectionKind::Skills => SectionKind::CategorizedInlineList {
                         categories: Vec::new(),
                     },
-                    ImportSectionKind::Bullets => SectionKind::SimpleBulletList {
-                        items: Vec::new(),
-                    },
+                    ImportSectionKind::Bullets => {
+                        SectionKind::SimpleBulletList { items: Vec::new() }
+                    }
                 };
                 sections.push(CvSection {
                     id: Uuid::new_v4(),
@@ -600,7 +803,11 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
                 });
             }
             ImportLineRole::Entry => {
-                ensure_active_section(&mut sections, ImportSectionKind::Timeline, "Experience");
+                ensure_active_section(
+                    &mut sections,
+                    ImportSectionKind::Timeline,
+                    default_exp_title,
+                );
                 if let Some(sec) = sections.last_mut() {
                     match &mut sec.kind {
                         SectionKind::TimelineEntries { entries } => {
@@ -610,7 +817,7 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
                             items.push(BulletItem::new(text));
                         }
                         SectionKind::CategorizedInlineList { categories } => {
-                            push_skill_line(categories, text);
+                            push_skill_line(categories, text, default_general);
                         }
                         SectionKind::Summary { text: sum } => {
                             append_summary_line(sum, text);
@@ -640,7 +847,7 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
                             items.push(BulletItem::new(text));
                         }
                         SectionKind::CategorizedInlineList { categories } => {
-                            push_skill_line(categories, text);
+                            push_skill_line(categories, text, default_general);
                         }
                         SectionKind::Summary { text: sum } => {
                             append_summary_line(sum, text);
@@ -650,7 +857,11 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
             }
             ImportLineRole::Point => {
                 if sections.is_empty() {
-                    ensure_active_section(&mut sections, ImportSectionKind::Bullets, "Highlights");
+                    ensure_active_section(
+                        &mut sections,
+                        ImportSectionKind::Bullets,
+                        default_bullets_title,
+                    );
                 }
                 if let Some(sec) = sections.last_mut() {
                     match &mut sec.kind {
@@ -659,14 +870,14 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
                         }
                         SectionKind::TimelineEntries { entries } => {
                             if entries.is_empty() {
-                                entries.push(TimelineEntry::new("General", ""));
+                                entries.push(TimelineEntry::new(default_general, ""));
                             }
                             if let Some(last_entry) = entries.last_mut() {
                                 last_entry.bullets.push(BulletItem::new(text));
                             }
                         }
                         SectionKind::CategorizedInlineList { categories } => {
-                            push_skill_line(categories, text);
+                            push_skill_line(categories, text, default_general);
                         }
                         SectionKind::SimpleBulletList { items } => {
                             items.push(BulletItem::new(text));
@@ -677,7 +888,7 @@ pub fn build_body_from_lines(lines: &[ImportLine]) -> SanitizedCvBody {
         }
     }
 
-    SanitizedCvBody { sections }
+    SanitizedCvBody { language, sections }
 }
 
 fn ensure_active_section(
@@ -696,9 +907,7 @@ fn ensure_active_section(
             ImportSectionKind::Skills => SectionKind::CategorizedInlineList {
                 categories: Vec::new(),
             },
-            ImportSectionKind::Bullets => SectionKind::SimpleBulletList {
-                items: Vec::new(),
-            },
+            ImportSectionKind::Bullets => SectionKind::SimpleBulletList { items: Vec::new() },
         };
         sections.push(CvSection {
             id: Uuid::new_v4(),
@@ -711,10 +920,7 @@ fn ensure_active_section(
 }
 
 fn clean_section_title(raw: &str) -> String {
-    raw.trim()
-        .trim_end_matches(':')
-        .trim()
-        .to_string()
+    raw.trim().trim_end_matches(':').trim().to_string()
 }
 
 fn append_summary_line(summary: &mut String, line: &str) {
@@ -724,7 +930,7 @@ fn append_summary_line(summary: &mut String, line: &str) {
     summary.push_str(line.trim());
 }
 
-fn push_skill_line(categories: &mut Vec<SkillCategoryItem>, line: &str) {
+fn push_skill_line(categories: &mut Vec<SkillCategoryItem>, line: &str, default_general: &str) {
     if let Some((label, items, sep)) = split_skill_category(line) {
         categories.push(SkillCategoryItem {
             id: Uuid::new_v4(),
@@ -737,12 +943,10 @@ fn push_skill_line(categories: &mut Vec<SkillCategoryItem>, line: &str) {
         return;
     }
 
-    // Fallback when a skill line doesn't have a `Label:` prefix: split by comma/pipe/dash
-    // or add as a single item inside a "General" category.
     let (parsed_items, sep) = split_skill_items(line);
     if let Some(existing) = categories
         .iter_mut()
-        .find(|c| c.category_label.eq_ignore_ascii_case("General"))
+        .find(|c| c.category_label.eq_ignore_ascii_case(default_general))
     {
         existing.items.extend(parsed_items);
     } else {
@@ -750,14 +954,15 @@ fn push_skill_line(categories: &mut Vec<SkillCategoryItem>, line: &str) {
             id: Uuid::new_v4(),
             origin_item_id: None,
             enabled: true,
-            category_label: "General".to_string(),
+            category_label: default_general.to_string(),
             items: parsed_items,
             separator: sep,
         });
     }
 }
 
-/// Splits `"Security & AppSec: Burp Suite, OWASP, Python"` into `("Security & AppSec", vec![...], ", ")`.
+/// Splits `"Security & AppSec: Burp Suite, OWASP, Python"` or
+/// `"المهارات التقنية: Rust، PostgreSQL، Kubernetes"` into `(label, items, sep)`.
 pub(crate) fn split_skill_category(line: &str) -> Option<(String, Vec<String>, String)> {
     let (raw_label, raw_items) = line.split_once(':')?;
     let label = raw_label
@@ -765,7 +970,7 @@ pub(crate) fn split_skill_category(line: &str) -> Option<(String, Vec<String>, S
         .trim_start_matches(['•', '-', '*', '▪', '◦'])
         .trim();
     let rest = raw_items.trim();
-    if label.is_empty() || label.len() > 48 || rest.is_empty() || label.contains("http") {
+    if label.is_empty() || label.chars().count() > 48 || rest.is_empty() || label.contains("http") {
         return None;
     }
     let (items, sep) = split_skill_items(rest);
@@ -780,8 +985,12 @@ fn split_skill_items(raw: &str) -> (Vec<String>, String) {
         (" • ", " • ")
     } else if raw.contains(" | ") {
         (" | ", " | ")
-    } else if raw.contains(" - ") && !raw.contains(',') {
+    } else if raw.contains(" - ") && !raw.contains(',') && !raw.contains('،') {
         (" - ", " - ")
+    } else if raw.contains('؛') {
+        ("؛", "، ")
+    } else if raw.contains('،') {
+        ("،", "، ")
     } else if raw.contains(';') {
         (";", ", ")
     } else {
@@ -799,6 +1008,29 @@ fn split_skill_items(raw: &str) -> (Vec<String>, String) {
     }
 }
 
+fn is_current_end_token(end_raw: &str) -> bool {
+    let stripped = end_raw
+        .trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace())
+        .to_ascii_lowercase();
+    if matches!(
+        stripped.as_str(),
+        "currently" | "current" | "present" | "now" | "ongoing" | "today"
+    ) {
+        return true;
+    }
+    let ar = normalize_arabic_match_key(&stripped);
+    matches!(
+        ar.as_str(),
+        "حاليا"
+            | "حتي الان"
+            | "الي الان"
+            | "الوقت الحالي"
+            | "مستمر"
+            | "الحالي"
+            | "الان"
+    )
+}
+
 /// Parses an entry header line into a `TimelineEntry` (`primary_heading`,
 /// optional `secondary_heading`, `start_date`, `end_date`, `is_current`).
 pub(crate) fn parse_timeline_entry_header(line: &str) -> TimelineEntry {
@@ -814,13 +1046,7 @@ pub(crate) fn parse_timeline_entry_header(line: &str) -> TimelineEntry {
         }
         if let Some(m_end) = caps.name("end") {
             let end_raw = m_end.as_str().trim();
-            let end_clean = end_raw
-                .trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace())
-                .to_ascii_lowercase();
-            if matches!(
-                end_clean.as_str(),
-                "currently" | "current" | "present" | "now" | "ongoing" | "today"
-            ) {
+            if is_current_end_token(end_raw) {
                 is_current = true;
             } else {
                 end_date = Some(end_raw.to_string());
@@ -847,12 +1073,10 @@ pub(crate) fn parse_timeline_entry_header(line: &str) -> TimelineEntry {
 
     let cleaned_heading = remaining
         .trim()
-        .trim_matches(|c: char| matches!(c, '|' | '—' | '–' | '-' | '·' | '•' | ','))
+        .trim_matches(|c: char| matches!(c, '|' | '—' | '–' | '-' | '·' | '•' | ',' | '،'))
         .trim()
         .to_string();
 
-    // If the remaining heading contains a clean separator like `Company — Role` or
-    // `Company | Role`, split into primary + secondary headings.
     let (primary, secondary) = split_primary_and_secondary(&cleaned_heading);
     let final_primary = if primary.is_empty() {
         trimmed.to_string()

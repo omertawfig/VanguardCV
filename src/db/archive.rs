@@ -295,6 +295,7 @@ pub fn export_anonymized_template_json(
             email: None,
             phone: None,
             location: None,
+            contact_field_order: doc.pii_header.ordered_contact_fields(),
             social_links: Vec::new(),
             custom_fields: Vec::new(),
         },

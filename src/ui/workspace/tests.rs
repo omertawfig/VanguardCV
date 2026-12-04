@@ -399,4 +399,66 @@ mod drag_reorder_tests {
         assert!(!vis_prop.is_text_editable());
         assert!(update_proposal_text(&mut vis_prop, "anything", Some(&doc)).is_err());
     }
+
+    #[::core::prelude::v1::test]
+    fn reorders_and_tracks_displacement_for_contact_header_fields() {
+        let mut doc = crate::mocks::sample_root_document();
+        assert_eq!(
+            doc.pii_header.ordered_contact_fields(),
+            vec![
+                ContactFieldKey::Email,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Location,
+            ]
+        );
+
+        let src = EditorDragKind::ContactField {
+            field: ContactFieldKey::Location,
+        };
+        let dst = EditorDragKind::ContactField {
+            field: ContactFieldKey::Email,
+        };
+
+        // Upward drag (Location -> Email) displaces Email and Phone downward.
+        let displaced = displaced_item_ids_in_doc(&doc, &src, &dst)
+            .expect("contact field displacement");
+        assert_eq!(
+            displaced,
+            (
+                ContactFieldKey::Location.stable_drag_id(),
+                vec![
+                    ContactFieldKey::Email.stable_drag_id(),
+                    ContactFieldKey::Phone.stable_drag_id(),
+                ],
+                false,
+            )
+        );
+
+        assert!(reorder_item_in_doc(&mut doc, &src, &dst));
+        assert_eq!(
+            doc.pii_header.ordered_contact_fields(),
+            vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Email,
+                ContactFieldKey::Phone,
+            ]
+        );
+
+        // Downward drag (Email -> Phone) swaps Email and Phone.
+        let src2 = EditorDragKind::ContactField {
+            field: ContactFieldKey::Email,
+        };
+        let dst2 = EditorDragKind::ContactField {
+            field: ContactFieldKey::Phone,
+        };
+        assert!(reorder_item_in_doc(&mut doc, &src2, &dst2));
+        assert_eq!(
+            doc.pii_header.ordered_contact_fields(),
+            vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ]
+        );
+    }
 }

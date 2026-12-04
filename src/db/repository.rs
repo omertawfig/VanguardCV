@@ -342,7 +342,10 @@ fn deep_clone_body(body: &SanitizedCvBody) -> SanitizedCvBody {
             }
         })
         .collect();
-    SanitizedCvBody { sections }
+    SanitizedCvBody {
+        language: body.language,
+        sections,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1415,6 +1418,7 @@ mod tests {
     fn sample_body() -> SanitizedCvBody {
         use crate::contracts::{CvSection, TimelineEntry};
         SanitizedCvBody {
+            language: Default::default(),
             sections: vec![CvSection {
                 id: Uuid::new_v4(),
                 origin_item_id: None,
@@ -1958,6 +1962,7 @@ mod tests {
     fn test_promote_summary_section_updates_root() {
         let repo = make_repo();
         let body = SanitizedCvBody {
+            language: Default::default(),
             sections: vec![CvSection {
                 id: Uuid::new_v4(),
                 origin_item_id: None,
@@ -2010,6 +2015,49 @@ mod tests {
         assert_eq!(
             repo.load_setting("workspace.seeded").unwrap().as_deref(),
             Some("true")
+        );
+    }
+
+    #[test]
+    fn test_persists_arabic_language_and_contact_field_order_across_root_and_variation() {
+        use crate::contracts::{ContactFieldKey, CvLanguage};
+        let repo = make_repo();
+        let mut pii = sample_pii();
+        pii.full_name = "أحمد السالم".to_string();
+        pii.location = Some("الرياض، السعودية".to_string());
+        pii.contact_field_order = vec![
+            ContactFieldKey::Location,
+            ContactFieldKey::Phone,
+            ContactFieldKey::Email,
+        ];
+        let body = SanitizedCvBody::starter_for_language(CvLanguage::Arabic);
+
+        let root = repo
+            .create_root("السيرة الذاتية الرئيسية", pii.clone(), body)
+            .expect("create Arabic root");
+        let loaded_root = repo.load(root.id).expect("load Arabic root");
+        assert_eq!(loaded_root.body.language, CvLanguage::Arabic);
+        assert_eq!(
+            loaded_root.pii_header.ordered_contact_fields(),
+            vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ]
+        );
+
+        let child = repo
+            .branch_sub_variation(root.id, "نسخة مهندس أنظمة", JobContext::default())
+            .expect("branch Arabic variation");
+        let loaded_child = repo.load(child.id).expect("load Arabic variation");
+        assert_eq!(loaded_child.body.language, CvLanguage::Arabic);
+        assert_eq!(
+            loaded_child.pii_header.ordered_contact_fields(),
+            vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ]
         );
     }
 }

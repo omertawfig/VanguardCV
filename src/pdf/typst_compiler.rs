@@ -1,9 +1,10 @@
 //! In-memory Typst world, font loading, PDF compilation, and rasterization.
 //!
-//! The compiler embeds the Libertinus Serif family and the classic template so
-//! that PDF output is identical on every machine and never depends on system
-//! fonts. Each call builds a fresh [`World`] around the generated source; the
-//! expensive standard library and font book are reused.
+//! The compiler embeds the Libertinus Serif (Latin/English) and Amiri (Arabic
+//! Naskh serif) families along with the Classic Serif LTR & Arabic RTL
+//! templates so that PDF output is identical on every machine and never depends
+//! on system fonts. Each call builds a fresh [`World`] around the generated
+//! source; the expensive standard library and font book are reused.
 
 use std::path::PathBuf;
 
@@ -16,17 +17,24 @@ use typst::utils::{LazyHash, Scalar};
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
 
-use crate::contracts::{CvSection, PiiContactHeader, RenderedPage, SanitizedCvBody, SectionKind};
+use crate::contracts::{
+    CvLanguage, CvSection, PiiContactHeader, RenderedPage, SanitizedCvBody, SectionKind,
+};
 
-/// Bundled Libertinus Serif faces (SIL Open Font License).
-const FONT_FILES: [&[u8]; 4] = [
+/// Bundled Libertinus Serif + Amiri Arabic faces (SIL Open Font License 1.1).
+const FONT_FILES: [&[u8]; 8] = [
     include_bytes!("../../assets/fonts/LibertinusSerif-Regular.ttf"),
     include_bytes!("../../assets/fonts/LibertinusSerif-Bold.ttf"),
     include_bytes!("../../assets/fonts/LibertinusSerif-Italic.ttf"),
     include_bytes!("../../assets/fonts/LibertinusSerif-BoldItalic.ttf"),
+    include_bytes!("../../assets/fonts/Amiri-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Amiri-Bold.ttf"),
+    include_bytes!("../../assets/fonts/Amiri-Italic.ttf"),
+    include_bytes!("../../assets/fonts/Amiri-BoldItalic.ttf"),
 ];
 
-const TEMPLATE: &str = include_str!("../../assets/templates/classic_serif.typ");
+const TEMPLATE_ENGLISH: &str = include_str!("../../assets/templates/classic_serif.typ");
+const TEMPLATE_ARABIC: &str = include_str!("../../assets/templates/classic_arabic.typ");
 
 /// Pixels per typographic point for raster previews (2.5 = 180 DPI for HiDPI crispness).
 const PREVIEW_PIXELS_PER_POINT: f64 = 2.5;
@@ -47,7 +55,9 @@ impl TypstCompiler {
             .collect();
 
         if fonts.is_empty() {
-            return Err(anyhow!("bundled Libertinus Serif fonts failed to load"));
+            return Err(anyhow!(
+                "bundled Libertinus Serif / Amiri fonts failed to load"
+            ));
         }
 
         let book = FontBook::from_fonts(fonts.iter());
@@ -88,7 +98,7 @@ impl TypstCompiler {
 
 impl Default for TypstCompiler {
     fn default() -> Self {
-        Self::new().expect("bundled Libertinus fonts must load")
+        Self::new().expect("bundled Libertinus / Amiri fonts must load")
     }
 }
 
@@ -268,8 +278,13 @@ pub(crate) fn normalize_link_url(raw: &str) -> Option<String> {
 
 /// Renders the template and a data dictionary into one self-contained source.
 fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
+    let template = match body.language {
+        CvLanguage::English => TEMPLATE_ENGLISH,
+        CvLanguage::Arabic => TEMPLATE_ARABIC,
+    };
+
     let mut source = String::with_capacity(8 * 1024);
-    source.push_str(TEMPLATE);
+    source.push_str(template);
     source.push_str("\n\n#cv((\n");
 
     source.push_str("  name: ");
@@ -279,9 +294,15 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
     source.push_str(&typst_option(pii.headline_job_title.as_deref()));
 
     let contacts = pii
-        .contact_items()
+        .contact_display_items()
         .into_iter()
-        .map(|item| typst_string(&item))
+        .map(|item| {
+            format!(
+                "(text: {}, ltr: {})",
+                typst_string(&item.text),
+                if item.force_ltr { "true" } else { "false" },
+            )
+        })
         .collect();
     source.push_str(",\n  contacts: ");
     source.push_str(&typst_array(contacts));
@@ -289,7 +310,9 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
     let links = pii
         .social_links
         .iter()
-        .filter(|link| link.enabled && (!link.url.trim().is_empty() || !link.display_text.trim().is_empty()))
+        .filter(|link| {
+            link.enabled && (!link.url.trim().is_empty() || !link.display_text.trim().is_empty())
+        })
         .map(|link| {
             let display = if link.display_text.trim().is_empty() {
                 link.url.trim()
@@ -300,9 +323,11 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
                 Some(valid) => typst_string(&valid),
                 None => "none".to_string(),
             };
+            let ltr = !CvLanguage::contains_arabic(display);
             format!(
-                "(text: {}, url: {url_literal})",
+                "(text: {}, url: {url_literal}, ltr: {})",
                 typst_string(display),
+                if ltr { "true" } else { "false" },
             )
         })
         .collect();
@@ -313,7 +338,7 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
         .sections
         .iter()
         .filter(|section| section.enabled)
-        .filter_map(section_dict)
+        .filter_map(|section| section_dict(section, body.language))
         .collect();
     source.push_str(",\n  sections: ");
     source.push_str(&typst_array(sections));
@@ -322,7 +347,7 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
     source
 }
 
-fn section_dict(section: &CvSection) -> Option<String> {
+fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
     let title = typst_string(&section.title);
     match &section.kind {
         SectionKind::Summary { text } => {
@@ -355,7 +380,7 @@ fn section_dict(section: &CvSection) -> Option<String> {
                         "(heading: {}, secondary: {}, dates: {}, bullets: {}, tags: {})",
                         typst_string(&entry.primary_heading),
                         typst_option(entry.secondary_heading.as_deref()),
-                        typst_string(&entry.date_range()),
+                        typst_string(&entry.date_range_for(language)),
                         typst_array(bullets),
                         typst_array(tags),
                     )
@@ -379,7 +404,7 @@ fn section_dict(section: &CvSection) -> Option<String> {
                 })
                 .map(|category| {
                     let separator = if category.separator.trim().is_empty() {
-                        ", "
+                        if language.is_rtl() { "، " } else { ", " }
                     } else {
                         category.separator.as_str()
                     };
@@ -464,12 +489,107 @@ fn typst_array(items: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{BulletItem, PdfCompiler, TimelineEntry};
+    use crate::contracts::{
+        BulletItem, ContactFieldKey, PdfCompiler, SkillCategoryItem, SocialLink, TimelineEntry,
+    };
     use crate::mocks::sample_root_document;
+    use uuid::Uuid;
 
     fn sample() -> (PiiContactHeader, SanitizedCvBody) {
         let doc = sample_root_document();
         (doc.pii_header, doc.body)
+    }
+
+    fn arabic_sample() -> (PiiContactHeader, SanitizedCvBody) {
+        let pii = PiiContactHeader {
+            full_name: "أحمد محمد العتيبي".to_string(),
+            headline_job_title: Some("مهندس أمن سيبراني أول".to_string()),
+            email: Some("ahmed.alotaibi@example.sa".to_string()),
+            phone: Some("+966 55 123 4567".to_string()),
+            location: Some("الرياض، المملكة العربية السعودية".to_string()),
+            contact_field_order: vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ],
+            social_links: vec![SocialLink {
+                id: Uuid::new_v4(),
+                platform: "GitHub".to_string(),
+                display_text: "github.com/ahmed-sec".to_string(),
+                url: "https://github.com/ahmed-sec".to_string(),
+                enabled: true,
+            }],
+            custom_fields: Vec::new(),
+        };
+
+        let mut exp = TimelineEntry::new("شركة السحابة الآمنة", "أبريل 2022");
+        exp.secondary_heading = Some("مهندس أمن سيبراني أول".to_string());
+        exp.is_current = true;
+        exp.bullets = vec![
+            BulletItem::new(
+                "قيادة اختبارات الاختراق لتطبيقات الويب والواجهات البرمجية وتقليص الثغرات الحرجة بنسبة 45%.",
+            ),
+            BulletItem::new(
+                "تطوير أدوات فحص أمني تلقائية بلغة Rust وPython وتكاملها مع خطوط CI/CD.",
+            ),
+        ];
+
+        let mut edu = TimelineEntry::new("جامعة الملك سعود", "2016");
+        edu.secondary_heading = Some("بكالوريوس علوم الحاسب".to_string());
+        edu.end_date = Some("2020".to_string());
+
+        let body = SanitizedCvBody {
+            language: CvLanguage::Arabic,
+            sections: vec![
+                CvSection {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "الملخص المهني".to_string(),
+                    enabled: true,
+                    kind: SectionKind::Summary {
+                        text: "مهندس أمن سيبراني بخبرة تزيد عن خمس سنوات في اختبار الاختراق وتأمين البنية السحابية."
+                            .to_string(),
+                    },
+                },
+                CvSection {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "الخبرات المهنية".to_string(),
+                    enabled: true,
+                    kind: SectionKind::TimelineEntries { entries: vec![exp] },
+                },
+                CvSection {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "التعليم".to_string(),
+                    enabled: true,
+                    kind: SectionKind::TimelineEntries { entries: vec![edu] },
+                },
+                CvSection {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "المهارات وغيرها".to_string(),
+                    enabled: true,
+                    kind: SectionKind::CategorizedInlineList {
+                        categories: vec![SkillCategoryItem {
+                            id: Uuid::new_v4(),
+                            origin_item_id: None,
+                            enabled: true,
+                            category_label: "المهارات التقنية".to_string(),
+                            separator: "، ".to_string(),
+                            items: vec![
+                                "اختبار الاختراق".to_string(),
+                                "Rust".to_string(),
+                                "Kubernetes".to_string(),
+                                "أمن السحابة".to_string(),
+                            ],
+                        }],
+                    },
+                },
+            ],
+        };
+
+        (pii, body)
     }
 
     #[test]
@@ -492,6 +612,50 @@ mod tests {
         let pdf = compiler.compile_to_pdf(&pii, &body).unwrap();
         assert!(pdf.starts_with(b"%PDF"), "missing PDF header");
         assert!(pdf.len() > 2_000, "suspiciously small PDF: {}", pdf.len());
+    }
+
+    #[test]
+    fn compiles_and_renders_arabic_rtl_template() {
+        let compiler = TypstCompiler::new().unwrap();
+        let (pii, body) = arabic_sample();
+
+        let src = build_source(&pii, &body);
+        assert!(src.contains("dir: rtl"));
+        assert!(src.contains("(حالياً)"));
+        // Verify custom contact header order: Location -> Phone -> Email
+        let loc_pos = src.find("الرياض").unwrap();
+        let phone_pos = src.find("+966 55 123 4567").unwrap();
+        let email_pos = src.find("ahmed.alotaibi@example.sa").unwrap();
+        assert!(loc_pos < phone_pos && phone_pos < email_pos);
+
+        let pdf = compiler.compile_to_pdf(&pii, &body).unwrap();
+        assert!(pdf.starts_with(b"%PDF"), "missing PDF header");
+        assert!(
+            pdf.len() > 4_000,
+            "suspiciously small Arabic PDF: {}",
+            pdf.len()
+        );
+
+        let pages = compiler.render_preview_pages(&pii, &body, 3).unwrap();
+        assert_eq!(pages.len(), 1);
+        let ink = pages[0]
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
+            .count();
+        assert!(ink > 2_000, "Arabic page looks blank (ink pixels: {ink})");
+    }
+
+    #[test]
+    fn compiles_arabic_text_inside_english_template() {
+        let compiler = TypstCompiler::new().unwrap();
+        let (mut pii, mut body) = sample();
+        pii.location = Some("الرياض / Remote".to_string());
+        body.language = CvLanguage::English;
+        let pages = compiler.render_preview_pages(&pii, &body, 2).unwrap();
+        assert!(!pages.is_empty());
     }
 
     #[test]
@@ -519,7 +683,9 @@ mod tests {
 
         let ink = page
             .rgba
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[0] < 200 || px[1] < 200 || px[2] < 200)
             .count();
         assert!(ink > 1_000, "page looks blank (ink pixels: {ink})");

@@ -2,7 +2,7 @@
 ; Ships a clean application binary with zero pre-populated database files.
 
 #ifndef AppVersion
-  #define AppVersion "0.0.4"
+  #define AppVersion "0.0.5"
 #endif
 
 #define AppName "VanguardCV"
@@ -63,5 +63,11 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename:
 [Run]
 ; Interactive installation: offer checkbox to launch VanguardCV on finish.
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-; Silent auto-update (/SILENT): automatically relaunch the updated VanguardCV build.
-Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent
+; Silent auto-update (/SILENT): automatically relaunch unless /NORELAUNCH=1 is passed (e.g., install-on-close).
+Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterUpdate
+
+[Code]
+function ShouldRelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:NORELAUNCH|0}') <> '1';
+end;

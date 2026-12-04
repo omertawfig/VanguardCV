@@ -49,11 +49,22 @@ fn re_email() -> &'static Regex {
 
 fn re_phone() -> &'static Regex {
     RE_PHONE.get_or_init(|| {
-        // Matches:  +1 555 123 4567  |  (555) 123-4567  |  +44-20-7946-0958
+        // Matches:  +1 555 123 4567  |  (555) 123-4567  |  +966 55 123 4567  |  +٩٦٦ ٥٥ ١٢٣ ٤٥٦٧
         // Additional filtering in `is_probable_phone` requires >= 7 digits and
-        // excludes date ranges such as "2020 - 2024".
-        Regex::new(r"\+?[0-9][\s\-\(\).0-9]{6,}[0-9]").unwrap()
+        // excludes date ranges such as "2020 - 2024" / "٢٠٢٠ - ٢٠٢٤".
+        Regex::new(
+            r"\+?[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}][\s\-\(\).0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]{6,}[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]",
+        )
+        .unwrap()
     })
+}
+
+fn normalize_digit_char(c: char) -> char {
+    match c {
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
+        other => other,
+    }
 }
 
 fn re_url() -> &'static Regex {
@@ -79,13 +90,14 @@ fn re_ipv6() -> &'static Regex {
 /// Validates a `re_phone()` match to prevent false positives on year ranges
 /// (`2020 - 2024`, `2019-2023`) or sparse digit sequences with < 7 digits.
 fn is_probable_phone(matched: &str) -> bool {
-    let digits = matched.chars().filter(|c| c.is_ascii_digit()).count();
+    let normalized: String = matched.chars().map(normalize_digit_char).collect();
+    let digits = normalized.chars().filter(|c| c.is_ascii_digit()).count();
     if digits < 7 {
         return false;
     }
 
-    // Reject plain year ranges ("2020 - 2024", "2019-2023") and ISO dates ("2024-03-15").
-    let trimmed = matched.trim();
+    // Reject plain year ranges ("2020 - 2024", "٢٠٢٠ - ٢٠٢٤") and ISO dates ("2024-03-15").
+    let trimmed = normalized.trim();
     if !trimmed.contains('+')
         && !trimmed.contains('(')
         && !trimmed.contains(')')
@@ -144,7 +156,17 @@ fn respects_word_boundaries(input: &str, start: usize, end: usize) -> bool {
 fn is_generic_work_mode(location: &str) -> bool {
     matches!(
         location.trim().to_ascii_lowercase().as_str(),
-        "remote" | "hybrid" | "onsite" | "on-site" | "worldwide" | "global"
+        "remote"
+            | "hybrid"
+            | "onsite"
+            | "on-site"
+            | "worldwide"
+            | "global"
+            | "عن بعد"
+            | "عمل عن بعد"
+            | "هجين"
+            | "عمل هجين"
+            | "حضوري"
     )
 }
 
@@ -162,7 +184,7 @@ fn build_dictionary(pii: &PiiContactHeader) -> (Vec<String>, Vec<PiiKind>) {
 
     let mut push = |s: &str, kind: PiiKind| {
         let s = s.trim();
-        if s.len() >= 3 {
+        if s.chars().count() >= 3 {
             patterns.push(s.to_string());
             kinds.push(kind);
         }
@@ -171,9 +193,9 @@ fn build_dictionary(pii: &PiiContactHeader) -> (Vec<String>, Vec<PiiKind>) {
     // Full name
     push(&pii.full_name, PiiKind::FullName);
 
-    // Individual name tokens >= 3 chars
+    // Individual name tokens >= 3 Unicode scalar values (avoids 2-letter Arabic particles)
     for token in pii.full_name.split_whitespace() {
-        if token.len() >= 3 {
+        if token.chars().count() >= 3 {
             push(token, PiiKind::NameToken);
         }
     }
@@ -183,17 +205,20 @@ fn build_dictionary(pii: &PiiContactHeader) -> (Vec<String>, Vec<PiiKind>) {
         push(email, PiiKind::Email);
         // Username prefix (before @)
         if let Some(prefix) = email.split('@').next()
-            && prefix.len() >= 3
+            && prefix.chars().count() >= 3
         {
             push(prefix, PiiKind::Email);
         }
     }
 
-    // Phone — raw digits and formatted variants
+    // Phone — raw digits (ASCII + Arabic-Indic) and formatted variants
     if let Some(phone) = pii.phone.as_deref().filter(|p| !p.trim().is_empty()) {
         push(phone, PiiKind::Phone);
-        // Raw digits only variant
-        let digits: String = phone.chars().filter(|c| c.is_ascii_digit()).collect();
+        let digits: String = phone
+            .chars()
+            .map(normalize_digit_char)
+            .filter(|c| c.is_ascii_digit())
+            .collect();
         if digits.len() >= 7 {
             push(&digits, PiiKind::Phone);
         }
@@ -458,6 +483,7 @@ mod tests {
             email: Some("jordan.blake@protonmail.com".to_string()),
             phone: Some("+1 (555) 847-2991".to_string()),
             location: Some("Remote".to_string()),
+            contact_field_order: crate::contracts::default_contact_field_order(),
             social_links: vec![
                 SocialLink {
                     id: Uuid::new_v4(),
@@ -485,6 +511,7 @@ mod tests {
 
     fn body_with_text(text: &str) -> SanitizedCvBody {
         SanitizedCvBody {
+            language: Default::default(),
             sections: vec![CvSection {
                 id: Uuid::new_v4(),
                 origin_item_id: None,
@@ -836,5 +863,35 @@ mod tests {
         assert!(text.contains("Django"), "Django corrupted: {text}");
         assert!(text.contains("January"), "January corrupted: {text}");
         assert!(!text.contains("by Jan."), "standalone Jan leaked: {text}");
+    }
+
+    #[test]
+    fn scrubs_arabic_name_phone_and_email_without_leaking() {
+        let scrubber = PiiScrubber;
+        let pii = PiiContactHeader {
+            full_name: "أحمد بن منصور".to_string(),
+            email: Some("ahmed.mansour@example.sa".to_string()),
+            phone: Some("+966 55 123 4567".to_string()),
+            location: Some("عن بعد".to_string()),
+            ..Default::default()
+        };
+        let mut body = body_with_text(
+            "عمل أحمد بن منصور عن بعد خلال ٢٠٢٠ - ٢٠٢٤ للتواصل +٩٦٦ ٥٥ ١٢٣ ٤٥٦٧ أو ahmed.mansour@example.sa في الرياض.",
+        );
+        body.language = crate::contracts::CvLanguage::Arabic;
+
+        let payload = scrubber.scrub(&body, &pii).unwrap();
+        assert_eq!(payload.body.language, crate::contracts::CvLanguage::Arabic);
+        let text = extract_bullet_text(&payload.body);
+
+        assert!(!text.contains("أحمد"), "Arabic name leaked: {text}");
+        assert!(!text.contains("منصور"), "Arabic surname leaked: {text}");
+        assert!(!text.contains("ahmed.mansour"), "email leaked: {text}");
+        assert!(!text.contains("١٢٣"), "Arabic-Indic phone leaked: {text}");
+        // Generic work mode and Arabic-Indic year range must NOT be corrupted.
+        assert!(text.contains("عن بعد"), "generic Arabic work mode corrupted: {text}");
+        assert!(text.contains("٢٠٢٠ - ٢٠٢٤"), "Arabic-Indic year range corrupted: {text}");
+        // 2-letter Arabic particle "بن" must NOT have been added to PII dictionary.
+        assert!(text.contains("في"), "2-letter Arabic particle corrupted: {text}");
     }
 }

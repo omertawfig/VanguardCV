@@ -1,20 +1,23 @@
-//! Pure-Rust OOXML (`.docx`) CV compiler matching the Classic Serif PDF layout.
+//! Pure-Rust OOXML (`.docx`) CV compiler matching the Classic Serif PDF layout
+//! (both English LTR and Arabic RTL templates).
 //!
 //! Produces a strict, ATS-friendly WordprocessingML (`.docx`) package whose
-//! page geometry, typography, hierarchy, section dividers, right-aligned date
+//! page geometry, typography, hierarchy, section dividers, flush-opposite date
 //! rows, bullet hanging indents, and filtering rules mirror
-//! `assets/templates/classic_serif.typ` and [`crate::pdf::typst_compiler`]:
+//! `assets/templates/classic_serif.typ`, `assets/templates/classic_arabic.typ`,
+//! and [`crate::pdf::typst_compiler`]:
 //!
 //! - **Page:** A4 (`210mm × 297mm` = `11906 × 16838` twips)
 //! - **Margins:** `0.6in` (`864` twips) top/bottom, `0.65in` (`936` twips) left/right
-//! - **Typography:** `Libertinus Serif` (with `Times New Roman` serif fallback in
-//!   `word/fontTable.xml`), `10pt` pure black (`#000000`) base text
+//! - **Typography:** `Libertinus Serif` (English, fallback `Times New Roman`) and
+//!   `Amiri` (Arabic / complex script, fallback `Traditional Arabic`), pure black (`#000000`)
 //! - **Header:** Centered `18pt` bold name, `11.5pt` bold headline, `9.5pt`
-//!   pipe-separated contacts and clickable black links
-//! - **Sections:** `11pt` bold uppercase headings (`keepNext`, `outlineLvl=0`)
-//!   with a full-width `0.625pt` (`5/8 pt`) solid black bottom border
-//! - **Timeline rows:** Left-aligned bold organization + right-aligned bold date
-//!   range at the exact right margin (`10034` twips) via right tab stop (zero
+//!   pipe-separated contacts (in user-configured order with LTR isolation for
+//!   emails/phones/URLs inside RTL headers) and clickable black links
+//! - **Sections:** Bold headings (`keepNext`, `outlineLvl=0`) with a full-width
+//!   `0.625pt` (`5/8 pt`) solid black bottom border
+//! - **Timeline rows:** Leading-edge bold organization + opposite-edge bold date
+//!   range at the exact content margin (`10034` twips) via tab stop (zero
 //!   layout tables for maximum ATS compatibility), followed by bold role title
 //!   and native Word bullet items with a `12pt` (`240` twips) hanging indent
 
@@ -25,11 +28,11 @@ use anyhow::{Context, Result};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::contracts::{CvSection, PiiContactHeader, SanitizedCvBody, SectionKind};
+use crate::contracts::{CvLanguage, CvSection, PiiContactHeader, SanitizedCvBody, SectionKind};
 use crate::pdf::typst_compiler::normalize_link_url;
 
 // ---------------------------------------------------------------------------
-// Classic Serif layout constants (exact 1:1 equivalents of classic_serif.typ)
+// Classic Serif layout constants (exact 1:1 equivalents of Typst templates)
 // ---------------------------------------------------------------------------
 
 /// A4 width in twips (`210mm` ≈ `8.2677in × 1440`).
@@ -46,26 +49,34 @@ const CONTENT_WIDTH_TWIPS: u32 = A4_WIDTH_TWIPS - 2 * MARGIN_LR_TWIPS;
 /// Bullet column width & hanging indent (`12pt × 20` = `240` twips).
 const BULLET_INDENT_TWIPS: u32 = 240;
 
-/// Primary typeface (mirrors Typst's embedded Libertinus Serif).
-const PRIMARY_FONT: &str = "Libertinus Serif";
-/// Fallback serif typeface declared in `word/fontTable.xml`.
-const FALLBACK_FONT: &str = "Times New Roman";
+/// Primary Latin typeface (mirrors Typst's embedded Libertinus Serif).
+const PRIMARY_FONT_LATIN: &str = "Libertinus Serif";
+/// Fallback Latin serif typeface declared in `word/fontTable.xml`.
+const FALLBACK_FONT_LATIN: &str = "Times New Roman";
 
-/// Base line spacing (`1.10×` single line spacing ≈ Typst `leading: 0.55em`).
-const BODY_LINE_SPACING: u32 = 264;
+/// Primary Arabic Naskh serif typeface (mirrors Typst's embedded Amiri).
+const PRIMARY_FONT_ARABIC: &str = "Amiri";
+/// Fallback Arabic serif typeface declared in `word/fontTable.xml`.
+const FALLBACK_FONT_ARABIC: &str = "Traditional Arabic";
+
+/// Base line spacing (`1.10×` for English, `1.20×` for Arabic Naskh ascenders).
+const BODY_LINE_SPACING_LTR: u32 = 264;
+const BODY_LINE_SPACING_RTL: u32 = 288;
 /// Tight line spacing for centered headers & section titles (`1.00×`).
 const TIGHT_LINE_SPACING: u32 = 240;
 
 /// Font sizes in OOXML half-points (`pt × 2`).
 const SZ_NAME_HP: u32 = 36; // 18pt
 const SZ_HEADLINE_HP: u32 = 23; // 11.5pt
-const SZ_SECTION_HP: u32 = 22; // 11pt
-const SZ_BODY_HP: u32 = 20; // 10pt
+const SZ_SECTION_HP_LTR: u32 = 22; // 11pt
+const SZ_SECTION_HP_RTL: u32 = 23; // 11.5pt
+const SZ_BODY_HP_LTR: u32 = 20; // 10pt
+const SZ_BODY_HP_RTL: u32 = 21; // 10.5pt
 const SZ_CONTACT_HP: u32 = 19; // 9.5pt
 
 /// Compiles the PII contact header and CV body into a complete `.docx` file.
 pub fn compile_to_docx(pii: &PiiContactHeader, body: &SanitizedCvBody) -> Result<Vec<u8>> {
-    let mut builder = DocxBuilder::new();
+    let mut builder = DocxBuilder::new(body.language);
     builder.build_header(pii);
     builder.build_sections(body);
     builder.finish(pii)
@@ -76,17 +87,47 @@ pub fn compile_to_docx(pii: &PiiContactHeader, body: &SanitizedCvBody) -> Result
 // ---------------------------------------------------------------------------
 
 struct DocxBuilder {
+    language: CvLanguage,
     body_xml: String,
     hyperlinks: Vec<(String, String)>, // (rId, url)
     paragraph_count: usize,
 }
 
 impl DocxBuilder {
-    fn new() -> Self {
+    fn new(language: CvLanguage) -> Self {
         Self {
+            language,
             body_xml: String::with_capacity(16 * 1024),
             hyperlinks: Vec::new(),
             paragraph_count: 0,
+        }
+    }
+
+    fn is_rtl(&self) -> bool {
+        self.language.is_rtl()
+    }
+
+    fn body_font_hp(&self) -> u32 {
+        if self.is_rtl() {
+            SZ_BODY_HP_RTL
+        } else {
+            SZ_BODY_HP_LTR
+        }
+    }
+
+    fn section_font_hp(&self) -> u32 {
+        if self.is_rtl() {
+            SZ_SECTION_HP_RTL
+        } else {
+            SZ_SECTION_HP_LTR
+        }
+    }
+
+    fn body_line_spacing(&self) -> u32 {
+        if self.is_rtl() {
+            BODY_LINE_SPACING_RTL
+        } else {
+            BODY_LINE_SPACING_LTR
         }
     }
 
@@ -104,7 +145,7 @@ impl DocxBuilder {
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty());
-        let contacts = pii.contact_items();
+        let contacts = pii.contact_display_items();
         let links: Vec<(&str, Option<String>)> = pii
             .social_links
             .iter()
@@ -139,7 +180,7 @@ impl DocxBuilder {
                 line: TIGHT_LINE_SPACING,
                 ..Default::default()
             });
-            self.push_run(name, SZ_NAME_HP, true, false);
+            self.push_run(name, SZ_NAME_HP, true, false, false);
             self.end_paragraph();
         }
 
@@ -152,7 +193,7 @@ impl DocxBuilder {
                 line: TIGHT_LINE_SPACING,
                 ..Default::default()
             });
-            self.push_run(headline_text, SZ_HEADLINE_HP, true, false);
+            self.push_run(headline_text, SZ_HEADLINE_HP, true, false, false);
             self.end_paragraph();
         }
 
@@ -165,7 +206,21 @@ impl DocxBuilder {
                 line: TIGHT_LINE_SPACING,
                 ..Default::default()
             });
-            self.push_run(&contacts.join(" | "), SZ_CONTACT_HP, false, false);
+            if self.is_rtl() {
+                for (idx, item) in contacts.iter().enumerate() {
+                    if idx > 0 {
+                        self.push_run(" | ", SZ_CONTACT_HP, false, false, false);
+                    }
+                    self.push_run(&item.text, SZ_CONTACT_HP, false, false, item.force_ltr);
+                }
+            } else {
+                let joined = contacts
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                self.push_run(&joined, SZ_CONTACT_HP, false, false, false);
+            }
             self.end_paragraph();
         }
 
@@ -179,15 +234,16 @@ impl DocxBuilder {
             });
             for (idx, (display, normalized_url)) in links.into_iter().enumerate() {
                 if idx > 0 {
-                    self.push_run(" | ", SZ_CONTACT_HP, false, false);
+                    self.push_run(" | ", SZ_CONTACT_HP, false, false, false);
                 }
+                let force_ltr = self.is_rtl() && !CvLanguage::contains_arabic(display);
                 if let Some(url) = normalized_url {
                     let rid = self.register_hyperlink(url);
                     let _ = write!(self.body_xml, r#"<w:hyperlink r:id="{rid}" w:history="1">"#);
-                    self.push_run(display, SZ_CONTACT_HP, false, true);
+                    self.push_run(display, SZ_CONTACT_HP, false, true, force_ltr);
                     self.body_xml.push_str("</w:hyperlink>");
                 } else {
-                    self.push_run(display, SZ_CONTACT_HP, false, false);
+                    self.push_run(display, SZ_CONTACT_HP, false, false, force_ltr);
                 }
             }
             self.end_paragraph();
@@ -201,6 +257,9 @@ impl DocxBuilder {
     }
 
     fn build_section(&mut self, section: &CvSection) {
+        let body_hp = self.body_font_hp();
+        let body_line = self.body_line_spacing();
+
         match &section.kind {
             SectionKind::Summary { text } => {
                 if text.trim().is_empty() {
@@ -218,10 +277,10 @@ impl DocxBuilder {
                     self.begin_paragraph(ParagraphOpts {
                         space_before: 0,
                         space_after: after,
-                        line: BODY_LINE_SPACING,
+                        line: body_line,
                         ..Default::default()
                     });
-                    self.push_run(block, SZ_BODY_HP, false, false);
+                    self.push_run(block, body_hp, false, false, false);
                     self.end_paragraph();
                 }
             }
@@ -234,7 +293,7 @@ impl DocxBuilder {
 
                 for (entry_idx, entry) in enabled_entries.iter().enumerate() {
                     let is_last_entry = entry_idx + 1 == enabled_entries.len();
-                    let dates = entry.date_range();
+                    let dates = entry.date_range_for(self.language);
                     let dates_trimmed = dates.trim();
                     let secondary = entry
                         .secondary_heading
@@ -248,7 +307,7 @@ impl DocxBuilder {
                         .map(|b| b.text.as_str())
                         .collect();
 
-                    // Row 1: Primary heading (left, bold) + Dates (flush-right, bold)
+                    // Row 1: Primary heading (leading edge, bold) + Dates (opposite edge, bold)
                     let row1_before = if entry_idx == 0 { 0 } else { 40 };
                     let row1_after = if secondary.is_some() {
                         10
@@ -266,19 +325,19 @@ impl DocxBuilder {
                         right_tab_pos: (!dates_trimmed.is_empty()).then_some(CONTENT_WIDTH_TWIPS),
                         space_before: row1_before,
                         space_after: row1_after,
-                        line: BODY_LINE_SPACING,
+                        line: body_line,
                         ..Default::default()
                     });
                     if !entry.primary_heading.is_empty() {
-                        self.push_run(&entry.primary_heading, SZ_BODY_HP, true, false);
+                        self.push_run(&entry.primary_heading, body_hp, true, false, false);
                     }
                     if !dates_trimmed.is_empty() {
                         self.body_xml.push_str("<w:r><w:tab/></w:r>");
-                        self.push_run(dates_trimmed, SZ_BODY_HP, true, false);
+                        self.push_run(dates_trimmed, body_hp, true, false, false);
                     }
                     self.end_paragraph();
 
-                    // Row 2: Secondary heading / role / degree (bold, matching classic_serif.typ)
+                    // Row 2: Secondary heading / role / degree (bold, matching Typst template)
                     if let Some(sec_heading) = secondary {
                         let row2_after = if !enabled_bullets.is_empty() {
                             40
@@ -292,10 +351,10 @@ impl DocxBuilder {
                             keep_lines: true,
                             space_before: 0,
                             space_after: row2_after,
-                            line: BODY_LINE_SPACING,
+                            line: body_line,
                             ..Default::default()
                         });
-                        self.push_run(sec_heading, SZ_BODY_HP, true, false);
+                        self.push_run(sec_heading, body_hp, true, false, false);
                         self.end_paragraph();
                     }
 
@@ -327,7 +386,7 @@ impl DocxBuilder {
 
                 for (idx, cat) in active_cats.iter().enumerate() {
                     let separator = if cat.separator.trim().is_empty() {
-                        ", "
+                        if self.is_rtl() { "، " } else { ", " }
                     } else {
                         cat.separator.as_str()
                     };
@@ -342,23 +401,24 @@ impl DocxBuilder {
                     self.begin_paragraph(ParagraphOpts {
                         space_before: 0,
                         space_after: after,
-                        line: BODY_LINE_SPACING,
+                        line: body_line,
                         ..Default::default()
                     });
-                    self.push_run("• ", SZ_BODY_HP, false, false);
+                    self.push_run("• ", body_hp, false, false, false);
                     let label = cat.category_label.trim();
                     if !label.is_empty() {
-                        self.push_run(&format!("{label}:"), SZ_BODY_HP, true, false);
+                        self.push_run(&format!("{label}:"), body_hp, true, false, false);
                         if !items.is_empty() {
                             self.push_run(
                                 &format!(" {}", items.join(separator)),
-                                SZ_BODY_HP,
+                                body_hp,
+                                false,
                                 false,
                                 false,
                             );
                         }
                     } else if !items.is_empty() {
-                        self.push_run(&items.join(separator), SZ_BODY_HP, false, false);
+                        self.push_run(&items.join(separator), body_hp, false, false, false);
                     }
                     self.end_paragraph();
                 }
@@ -382,6 +442,7 @@ impl DocxBuilder {
     }
 
     fn push_section_heading(&mut self, title: &str) {
+        let sec_hp = self.section_font_hp();
         self.begin_paragraph(ParagraphOpts {
             style: Some("SectionHeading"),
             keep_next: true,
@@ -392,20 +453,27 @@ impl DocxBuilder {
             line: TIGHT_LINE_SPACING,
             ..Default::default()
         });
-        self.push_run(&title.to_uppercase(), SZ_SECTION_HP, true, false);
+        let display_title = if self.is_rtl() {
+            title.to_string()
+        } else {
+            title.to_uppercase()
+        };
+        self.push_run(&display_title, sec_hp, true, false, false);
         self.end_paragraph();
     }
 
     fn push_bullet_paragraph(&mut self, text: &str, space_after: u32) {
+        let body_hp = self.body_font_hp();
+        let body_line = self.body_line_spacing();
         self.begin_paragraph(ParagraphOpts {
             style: Some("CvBullet"),
             bullet_list: true,
             space_before: 0,
             space_after,
-            line: BODY_LINE_SPACING,
+            line: body_line,
             ..Default::default()
         });
-        self.push_run(text, SZ_BODY_HP, false, false);
+        self.push_run(text, body_hp, false, false, false);
         self.end_paragraph();
     }
 
@@ -414,7 +482,7 @@ impl DocxBuilder {
         self.body_xml.push_str("<w:p><w:pPr>");
 
         // Strictly follows ECMA-376 CT_PPrBase element ordering:
-        // pStyle -> keepNext -> keepLines -> numPr -> pBdr -> tabs -> spacing -> ind -> jc
+        // pStyle -> keepNext -> keepLines -> numPr -> pBdr -> tabs -> bidi -> spacing -> ind -> jc
         if let Some(style) = opts.style {
             let _ = write!(self.body_xml, r#"<w:pStyle w:val="{style}"/>"#);
         }
@@ -440,6 +508,9 @@ impl DocxBuilder {
                 r#"<w:tabs><w:tab w:val="right" w:pos="{tab_pos}"/></w:tabs>"#
             );
         }
+        if self.is_rtl() {
+            self.body_xml.push_str("<w:bidi/>");
+        }
         let _ = write!(
             self.body_xml,
             r#"<w:spacing w:before="{}" w:after="{}" w:line="{}" w:lineRule="auto"/>"#,
@@ -462,16 +533,29 @@ impl DocxBuilder {
         self.body_xml.push_str("</w:p>");
     }
 
-    fn push_run(&mut self, text: &str, half_pts: u32, bold: bool, hyperlink: bool) {
+    fn push_run(
+        &mut self,
+        text: &str,
+        half_pts: u32,
+        bold: bool,
+        hyperlink: bool,
+        force_ltr: bool,
+    ) {
+        let (ascii_font, cs_font) = if self.is_rtl() {
+            (PRIMARY_FONT_ARABIC, PRIMARY_FONT_ARABIC)
+        } else {
+            (PRIMARY_FONT_LATIN, PRIMARY_FONT_ARABIC)
+        };
+
         self.body_xml.push_str("<w:r><w:rPr>");
         // Strictly follows ECMA-376 CT_RPr element ordering:
-        // rStyle -> rFonts -> b -> bCs -> color -> sz -> szCs -> u
+        // rStyle -> rFonts -> b -> bCs -> color -> sz -> szCs -> u -> rtl
         if hyperlink {
             self.body_xml.push_str(r#"<w:rStyle w:val="Hyperlink"/>"#);
         }
         let _ = write!(
             self.body_xml,
-            r#"<w:rFonts w:ascii="{PRIMARY_FONT}" w:hAnsi="{PRIMARY_FONT}" w:cs="{PRIMARY_FONT}" w:eastAsia="{PRIMARY_FONT}"/>"#
+            r#"<w:rFonts w:ascii="{ascii_font}" w:hAnsi="{ascii_font}" w:cs="{cs_font}" w:eastAsia="{ascii_font}"/>"#
         );
         if bold {
             self.body_xml.push_str("<w:b/><w:bCs/>");
@@ -483,6 +567,13 @@ impl DocxBuilder {
         );
         if hyperlink {
             self.body_xml.push_str(r#"<w:u w:val="none"/>"#);
+        }
+        if self.is_rtl() {
+            if force_ltr {
+                self.body_xml.push_str(r#"<w:rtl w:val="0"/>"#);
+            } else {
+                self.body_xml.push_str("<w:rtl/>");
+            }
         }
         self.body_xml.push_str("</w:rPr>");
 
@@ -509,6 +600,8 @@ impl DocxBuilder {
             self.body_xml.push_str("<w:p/>");
         }
 
+        let sect_bidi = if self.is_rtl() { "<w:bidi/>" } else { "" };
+
         let document_xml = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -518,6 +611,7 @@ impl DocxBuilder {
                 r#"<w:sectPr>"#,
                 r#"<w:pgSz w:w="{w}" w:h="{h}" w:code="9"/>"#,
                 r#"<w:pgMar w:top="{tb}" w:right="{lr}" w:bottom="{tb}" w:left="{lr}" w:header="360" w:footer="360" w:gutter="0"/>"#,
+                r#"{sect_bidi}"#,
                 r#"</w:sectPr></w:body></w:document>"#,
             ),
             body = self.body_xml,
@@ -525,6 +619,7 @@ impl DocxBuilder {
             h = A4_HEIGHT_TWIPS,
             tb = MARGIN_TB_TWIPS,
             lr = MARGIN_LR_TWIPS,
+            sect_bidi = sect_bidi,
         );
 
         let document_rels_xml = build_document_rels_xml(&self.hyperlinks);
@@ -544,8 +639,18 @@ impl DocxBuilder {
                 opts,
             )?;
             write_zip_xml(&mut zip, "word/document.xml", &document_xml, opts)?;
-            write_zip_xml(&mut zip, "word/styles.xml", &build_styles_xml(), opts)?;
-            write_zip_xml(&mut zip, "word/numbering.xml", &build_numbering_xml(), opts)?;
+            write_zip_xml(
+                &mut zip,
+                "word/styles.xml",
+                &build_styles_xml(self.language),
+                opts,
+            )?;
+            write_zip_xml(
+                &mut zip,
+                "word/numbering.xml",
+                &build_numbering_xml(self.language),
+                opts,
+            )?;
             write_zip_xml(&mut zip, "word/settings.xml", SETTINGS_XML, opts)?;
             write_zip_xml(
                 &mut zip,
@@ -679,19 +784,45 @@ fn build_document_rels_xml(hyperlinks: &[(String, String)]) -> String {
     xml
 }
 
-fn build_styles_xml() -> String {
+fn build_styles_xml(language: CvLanguage) -> String {
+    let is_rtl = language.is_rtl();
+    let ascii_font = if is_rtl {
+        PRIMARY_FONT_ARABIC
+    } else {
+        PRIMARY_FONT_LATIN
+    };
+    let cs_font = PRIMARY_FONT_ARABIC;
+    let body_sz = if is_rtl {
+        SZ_BODY_HP_RTL
+    } else {
+        SZ_BODY_HP_LTR
+    };
+    let sec_sz = if is_rtl {
+        SZ_SECTION_HP_RTL
+    } else {
+        SZ_SECTION_HP_LTR
+    };
+    let line = if is_rtl {
+        BODY_LINE_SPACING_RTL
+    } else {
+        BODY_LINE_SPACING_LTR
+    };
+    let lang_tag = r#"<w:lang w:val="en-US" w:bidi="ar-SA"/>"#;
+    let p_bidi = if is_rtl { "<w:bidi/>" } else { "" };
+
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
             r#"<w:docDefaults>"#,
             r#"<w:rPrDefault><w:rPr>"#,
-            r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}" w:eastAsia="{font}"/>"#,
+            r#"<w:rFonts w:ascii="{ascii_font}" w:hAnsi="{ascii_font}" w:cs="{cs_font}" w:eastAsia="{ascii_font}"/>"#,
             r#"<w:color w:val="000000"/>"#,
             r#"<w:sz w:val="{body_sz}"/><w:szCs w:val="{body_sz}"/>"#,
-            r#"<w:lang w:val="en-US"/>"#,
+            r#"{lang_tag}"#,
             r#"</w:rPr></w:rPrDefault>"#,
             r#"<w:pPrDefault><w:pPr>"#,
+            r#"{p_bidi}"#,
             r#"<w:spacing w:before="0" w:after="0" w:line="{line}" w:lineRule="auto"/>"#,
             r#"</w:pPr></w:pPrDefault>"#,
             r#"</w:docDefaults>"#,
@@ -699,17 +830,18 @@ fn build_styles_xml() -> String {
             r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal">"#,
             r#"<w:name w:val="Normal"/><w:qFormat/>"#,
             r#"</w:style>"#,
-            // SectionHeading (11pt bold uppercase + full-width 0.625pt rule + outlineLvl=0)
+            // SectionHeading (bold + full-width 0.625pt rule + outlineLvl=0)
             r#"<w:style w:type="paragraph" w:styleId="SectionHeading">"#,
             r#"<w:name w:val="Section Heading"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>"#,
             r#"<w:pPr>"#,
             r#"<w:keepNext/><w:keepLines/>"#,
             r#"<w:pBdr><w:bottom w:val="single" w:sz="5" w:space="1" w:color="000000"/></w:pBdr>"#,
+            r#"{p_bidi}"#,
             r#"<w:spacing w:before="180" w:after="60" w:line="{tight}" w:lineRule="auto"/>"#,
             r#"<w:outlineLvl w:val="0"/>"#,
             r#"</w:pPr>"#,
             r#"<w:rPr>"#,
-            r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}" w:eastAsia="{font}"/>"#,
+            r#"<w:rFonts w:ascii="{ascii_font}" w:hAnsi="{ascii_font}" w:cs="{cs_font}" w:eastAsia="{ascii_font}"/>"#,
             r#"<w:b/><w:bCs/><w:color w:val="000000"/>"#,
             r#"<w:sz w:val="{sec_sz}"/><w:szCs w:val="{sec_sz}"/>"#,
             r#"</w:rPr>"#,
@@ -719,6 +851,7 @@ fn build_styles_xml() -> String {
             r#"<w:name w:val="CV Bullet"/><w:basedOn w:val="Normal"/><w:next w:val="CvBullet"/>"#,
             r#"<w:pPr>"#,
             r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#,
+            r#"{p_bidi}"#,
             r#"<w:spacing w:before="0" w:after="36" w:line="{line}" w:lineRule="auto"/>"#,
             r#"<w:ind w:left="{indent}" w:hanging="{indent}"/>"#,
             r#"</w:pPr>"#,
@@ -730,16 +863,33 @@ fn build_styles_xml() -> String {
             r#"</w:style>"#,
             r#"</w:styles>"#,
         ),
-        font = PRIMARY_FONT,
-        body_sz = SZ_BODY_HP,
-        sec_sz = SZ_SECTION_HP,
-        line = BODY_LINE_SPACING,
+        ascii_font = ascii_font,
+        cs_font = cs_font,
+        body_sz = body_sz,
+        sec_sz = sec_sz,
+        line = line,
         tight = TIGHT_LINE_SPACING,
         indent = BULLET_INDENT_TWIPS,
+        lang_tag = lang_tag,
+        p_bidi = p_bidi,
     )
 }
 
-fn build_numbering_xml() -> String {
+fn build_numbering_xml(language: CvLanguage) -> String {
+    let is_rtl = language.is_rtl();
+    let font = if is_rtl {
+        PRIMARY_FONT_ARABIC
+    } else {
+        PRIMARY_FONT_LATIN
+    };
+    let body_sz = if is_rtl {
+        SZ_BODY_HP_RTL
+    } else {
+        SZ_BODY_HP_LTR
+    };
+    let lvl_jc = if is_rtl { "right" } else { "left" };
+    let p_bidi = if is_rtl { "<w:bidi/>" } else { "" };
+
     format!(
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
@@ -750,13 +900,14 @@ fn build_numbering_xml() -> String {
             r#"<w:start w:val="1"/>"#,
             r#"<w:numFmt w:val="bullet"/>"#,
             r#"<w:lvlText w:val="•"/>"#,
-            r#"<w:lvlJc w:val="left"/>"#,
+            r#"<w:lvlJc w:val="{lvl_jc}"/>"#,
             r#"<w:pPr>"#,
             r#"<w:tabs><w:tab w:val="num" w:pos="{indent}"/></w:tabs>"#,
+            r#"{p_bidi}"#,
             r#"<w:ind w:left="{indent}" w:hanging="{indent}"/>"#,
             r#"</w:pPr>"#,
             r#"<w:rPr>"#,
-            r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}" w:eastAsia="{font}"/>"#,
+            r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{cs_font}" w:eastAsia="{font}"/>"#,
             r#"<w:color w:val="000000"/>"#,
             r#"<w:sz w:val="{body_sz}"/><w:szCs w:val="{body_sz}"/>"#,
             r#"</w:rPr>"#,
@@ -766,8 +917,11 @@ fn build_numbering_xml() -> String {
             r#"</w:numbering>"#,
         ),
         indent = BULLET_INDENT_TWIPS,
-        font = PRIMARY_FONT,
-        body_sz = SZ_BODY_HP,
+        font = font,
+        cs_font = PRIMARY_FONT_ARABIC,
+        body_sz = body_sz,
+        lvl_jc = lvl_jc,
+        p_bidi = p_bidi,
     )
 }
 
@@ -776,23 +930,36 @@ fn build_font_table_xml() -> String {
         concat!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
             r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
-            r#"<w:font w:name="{primary}">"#,
-            r#"<w:altName w:val="{fallback}"/>"#,
+            r#"<w:font w:name="{primary_latin}">"#,
+            r#"<w:altName w:val="{fallback_latin}"/>"#,
             r#"<w:panose1 w:val="02020603050405020304"/>"#,
             r#"<w:charset w:val="00"/>"#,
             r#"<w:family w:val="roman"/>"#,
             r#"<w:pitch w:val="variable"/>"#,
             r#"</w:font>"#,
-            r#"<w:font w:name="{fallback}">"#,
+            r#"<w:font w:name="{fallback_latin}">"#,
             r#"<w:panose1 w:val="02020603050405020304"/>"#,
             r#"<w:charset w:val="00"/>"#,
+            r#"<w:family w:val="roman"/>"#,
+            r#"<w:pitch w:val="variable"/>"#,
+            r#"</w:font>"#,
+            r#"<w:font w:name="{primary_arabic}">"#,
+            r#"<w:altName w:val="{fallback_arabic}"/>"#,
+            r#"<w:charset w:val="B2"/>"#,
+            r#"<w:family w:val="roman"/>"#,
+            r#"<w:pitch w:val="variable"/>"#,
+            r#"</w:font>"#,
+            r#"<w:font w:name="{fallback_arabic}">"#,
+            r#"<w:charset w:val="B2"/>"#,
             r#"<w:family w:val="roman"/>"#,
             r#"<w:pitch w:val="variable"/>"#,
             r#"</w:font>"#,
             r#"</w:fonts>"#,
         ),
-        primary = PRIMARY_FONT,
-        fallback = FALLBACK_FONT,
+        primary_latin = PRIMARY_FONT_LATIN,
+        fallback_latin = FALLBACK_FONT_LATIN,
+        primary_arabic = PRIMARY_FONT_ARABIC,
+        fallback_arabic = FALLBACK_FONT_ARABIC,
     )
 }
 
@@ -829,7 +996,10 @@ mod tests {
     use zip::ZipArchive;
 
     use super::*;
-    use crate::contracts::{BulletItem, CustomHeaderField, CvRepository, SocialLink};
+    use crate::contracts::{
+        BulletItem, ContactFieldKey, CustomHeaderField, CvRepository, SkillCategoryItem,
+        SocialLink, TimelineEntry,
+    };
     use crate::db::repository::SqliteRepository;
     use crate::db::seed;
     use crate::importer::ImportDraft;
@@ -892,6 +1062,102 @@ mod tests {
             document_xml.contains("PROFESSIONAL EXPERIENCE"),
             "section titles must be uppercased"
         );
+    }
+
+    #[test]
+    fn compiles_arabic_rtl_docx_with_bidi_and_custom_header_order() {
+        let pii = PiiContactHeader {
+            full_name: "سارة العلي".to_string(),
+            headline_job_title: Some("مهندسة برمجيات أولى".to_string()),
+            email: Some("sara@example.sa".to_string()),
+            phone: Some("+966 50 987 6543".to_string()),
+            location: Some("جدة، السعودية".to_string()),
+            contact_field_order: vec![
+                ContactFieldKey::Location,
+                ContactFieldKey::Phone,
+                ContactFieldKey::Email,
+            ],
+            social_links: vec![SocialLink {
+                id: uuid::Uuid::new_v4(),
+                platform: "GitHub".to_string(),
+                display_text: "github.com/sara-dev".to_string(),
+                url: "https://github.com/sara-dev".to_string(),
+                enabled: true,
+            }],
+            custom_fields: Vec::new(),
+        };
+
+        let mut exp = TimelineEntry::new("شركة التقنية الحديثة", "يناير 2023");
+        exp.secondary_heading = Some("مهندسة برمجيات أولى".to_string());
+        exp.is_current = true;
+        exp.bullets = vec![BulletItem::new(
+            "تصميم خدمات مصغرة عالية الأداء بلغة Rust وPostgreSQL.",
+        )];
+
+        let body = SanitizedCvBody {
+            language: CvLanguage::Arabic,
+            sections: vec![
+                CvSection {
+                    id: uuid::Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "الملخص المهني".to_string(),
+                    enabled: true,
+                    kind: SectionKind::Summary {
+                        text: "مهندسة برمجيات متخصصة في الأنظمة الموزعة.".to_string(),
+                    },
+                },
+                CvSection {
+                    id: uuid::Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "الخبرات المهنية".to_string(),
+                    enabled: true,
+                    kind: SectionKind::TimelineEntries { entries: vec![exp] },
+                },
+                CvSection {
+                    id: uuid::Uuid::new_v4(),
+                    origin_item_id: None,
+                    title: "المهارات وغيرها".to_string(),
+                    enabled: true,
+                    kind: SectionKind::CategorizedInlineList {
+                        categories: vec![SkillCategoryItem {
+                            id: uuid::Uuid::new_v4(),
+                            origin_item_id: None,
+                            enabled: true,
+                            category_label: "المهارات التقنية".to_string(),
+                            separator: "، ".to_string(),
+                            items: vec!["Rust".to_string(), "PostgreSQL".to_string()],
+                        }],
+                    },
+                },
+            ],
+        };
+
+        let bytes = compile_to_docx(&pii, &body).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+
+        let document_xml = read_entry(&mut archive, "word/document.xml");
+        let styles_xml = read_entry(&mut archive, "word/styles.xml");
+        let numbering_xml = read_entry(&mut archive, "word/numbering.xml");
+        let font_table_xml = read_entry(&mut archive, "word/fontTable.xml");
+
+        Document::parse(&document_xml).expect("Arabic document.xml must be valid XML");
+        Document::parse(&styles_xml).expect("Arabic styles.xml must be valid XML");
+        Document::parse(&numbering_xml).expect("Arabic numbering.xml must be valid XML");
+        Document::parse(&font_table_xml).expect("fontTable.xml must be valid XML");
+
+        assert!(document_xml.contains("<w:bidi/>"));
+        assert!(document_xml.contains("<w:rtl/>"));
+        assert!(document_xml.contains(r#"<w:rtl w:val="0"/>"#));
+        assert!(document_xml.contains("Amiri"));
+        assert!(document_xml.contains("(حالياً)"));
+        assert!(numbering_xml.contains(r#"w:lvlJc w:val="right""#));
+        assert!(font_table_xml.contains("Traditional Arabic"));
+
+        // Verify custom header order: Location -> Phone -> Email
+        let loc_pos = document_xml.find("جدة، السعودية").unwrap();
+        let phone_pos = document_xml.find("+966 50 987 6543").unwrap();
+        let email_pos = document_xml.find("sara@example.sa").unwrap();
+        assert!(loc_pos < phone_pos && phone_pos < email_pos);
     }
 
     #[test]

@@ -263,80 +263,9 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .when(
-                        matches!(
-                            workspace.update_status,
-                            UpdateStatus::Available | UpdateStatus::ReadyToInstall
-                        ),
-                        |el| {
-                            let is_ready =
-                                matches!(workspace.update_status, UpdateStatus::ReadyToInstall);
-                            let version_label = workspace
-                                .update_release
-                                .as_ref()
-                                .map(|r| format!("v{}", r.version))
-                                .unwrap_or_else(|| "new".to_string());
-                            let text = if is_ready {
-                                format!("Install update {version_label}")
-                            } else {
-                                format!("Update {version_label} available")
-                            };
-                            el.child(
-                                div()
-                                    .id("sidebar-update-pill")
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.0))
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(if is_ready {
-                                        theme.add_bg
-                                    } else {
-                                        theme.accent_soft
-                                    })
-                                    .border_1()
-                                    .border_color(if is_ready {
-                                        theme.add_text
-                                    } else {
-                                        theme.accent
-                                    })
-                                    .hover(|s| s.opacity(0.9))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.navigate_to(WorkspaceViewPage::Settings, cx);
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(render_icon(
-                                                IconName::Download,
-                                                13.0,
-                                                if is_ready {
-                                                    theme.add_text
-                                                } else {
-                                                    theme.accent
-                                                },
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(if is_ready {
-                                                        theme.add_text
-                                                    } else {
-                                                        theme.accent_text
-                                                    })
-                                                    .child(text),
-                                            ),
-                                    ),
-                            )
-                        },
-                    )
+                    .when(workspace.should_show_update_notification(), |el| {
+                        el.child(render_sidebar_update_notice(workspace, theme, cx))
+                    })
                     .child(render_nav_item(
                         "nav-settings",
                         "Settings",
@@ -527,62 +456,9 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                 )
             })
             .child(div().flex_1())
-            .when(
-                matches!(
-                    workspace.update_status,
-                    UpdateStatus::Available | UpdateStatus::ReadyToInstall
-                ),
-                |el| {
-                    let is_ready = matches!(workspace.update_status, UpdateStatus::ReadyToInstall);
-                    let version_label = workspace
-                        .update_release
-                        .as_ref()
-                        .map(|r| format!("v{}", r.version))
-                        .unwrap_or_else(|| "new".to_string());
-                    let tip: SharedString = if is_ready {
-                        format!("Install update {version_label}").into()
-                    } else {
-                        format!("Update {version_label} available").into()
-                    };
-                    el.child(
-                        div()
-                            .id("rail-update-pill")
-                            .cursor_pointer()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .rounded(px(7.0))
-                            .bg(if is_ready {
-                                theme.add_bg
-                            } else {
-                                theme.accent_soft
-                            })
-                            .border_1()
-                            .border_color(if is_ready {
-                                theme.add_text
-                            } else {
-                                theme.accent
-                            })
-                            .hover(|s| s.opacity(0.9))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(move |_window, cx| tooltip_view(tip.clone(), cx))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate_to(WorkspaceViewPage::Settings, cx);
-                                cx.notify();
-                            }))
-                            .child(render_icon(
-                                IconName::Download,
-                                15.0,
-                                if is_ready {
-                                    theme.add_text
-                                } else {
-                                    theme.accent
-                                },
-                            )),
-                    )
-                },
-            )
+            .when(workspace.should_show_update_notification(), |el| {
+                el.child(render_rail_update_button(workspace, theme, cx))
+            })
             .child(render_rail_nav_icon(
                 "rail-nav-settings",
                 IconName::Settings,
@@ -832,4 +708,298 @@ fn render_nav_item(
                     .child(c.to_string()),
             )
         })
+}
+
+fn render_sidebar_update_notice(
+    workspace: &WorkspaceView,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> AnyElement {
+    let version_label = workspace
+        .update_release
+        .as_ref()
+        .map(|r| format!("v{}", r.version))
+        .unwrap_or_else(|| "new".to_string());
+
+    match workspace.update_status {
+        UpdateStatus::Available => {
+            let accent_hover = theme.accent_hover;
+            let hover_bg = theme.hover;
+            let text_fg = theme.text;
+            div()
+                .id("sidebar-update-pill")
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .p(px(8.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.accent_soft)
+                .border_1()
+                .border_color(theme.accent)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().flex_shrink_0().child(render_icon(
+                            IconName::Download,
+                            13.0,
+                            theme.accent,
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.accent_text)
+                                .child(format!("Update {version_label} available")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("sidebar-update-install-btn")
+                                .cursor_pointer()
+                                .flex_1()
+                                .h(px(24.0))
+                                .rounded(px(4.0))
+                                .bg(theme.accent)
+                                .hover(move |s| s.bg(accent_hover))
+                                .active(|s| s.opacity(0.88))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.on_accent)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.install_available_update(cx);
+                                }))
+                                .child("Install"),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-update-skip-btn")
+                                .cursor_pointer()
+                                .h(px(24.0))
+                                .px(px(9.0))
+                                .rounded(px(4.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border)
+                                .hover(move |s| s.bg(hover_bg).text_color(text_fg))
+                                .active(|s| s.opacity(0.88))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.skip_available_update();
+                                    cx.notify();
+                                }))
+                                .child("Skip"),
+                        ),
+                )
+                .into_any_element()
+        }
+        UpdateStatus::Downloading => div()
+            .id("sidebar-update-pill")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .py(px(7.0))
+            .rounded(px(RADIUS_MD))
+            .bg(theme.accent_soft)
+            .border_1()
+            .border_color(theme.accent)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().flex_shrink_0().child(render_icon(
+                        IconName::Download,
+                        13.0,
+                        theme.accent,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.accent_text)
+                            .child(format!("Downloading {version_label}…")),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.secondary)
+                    .child(if workspace.update_install_after_download {
+                        "Will install once verified"
+                    } else {
+                        "Preparing update in background"
+                    }),
+            )
+            .into_any_element(),
+        UpdateStatus::ReadyToInstall => div()
+            .id("sidebar-update-pill")
+            .cursor_pointer()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .py(px(7.0))
+            .rounded(px(RADIUS_MD))
+            .bg(theme.add_bg)
+            .border_1()
+            .border_color(theme.add_text)
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.82))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.apply_downloaded_update(cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().flex_shrink_0().child(render_icon(
+                        IconName::Download,
+                        13.0,
+                        theme.add_text,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.add_text)
+                            .child(format!("Install update {version_label}")),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.secondary)
+                    .child(if workspace.auto_update_enabled {
+                        "Click to install · or on close"
+                    } else {
+                        "Click to install & restart"
+                    }),
+            )
+            .into_any_element(),
+        UpdateStatus::Installing => div()
+            .id("sidebar-update-pill")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(7.0))
+            .rounded(px(RADIUS_MD))
+            .bg(theme.add_bg)
+            .border_1()
+            .border_color(theme.add_text)
+            .child(div().flex_shrink_0().child(render_icon(
+                IconName::Download,
+                13.0,
+                theme.add_text,
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.add_text)
+                    .child(format!("Installing {version_label}…")),
+            )
+            .into_any_element(),
+        _ => div().into_any_element(),
+    }
+}
+
+fn render_rail_update_button(
+    workspace: &WorkspaceView,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Stateful<Div> {
+    let version_label = workspace
+        .update_release
+        .as_ref()
+        .map(|r| format!("v{}", r.version))
+        .unwrap_or_else(|| "new".to_string());
+    let is_ready = matches!(
+        workspace.update_status,
+        UpdateStatus::ReadyToInstall | UpdateStatus::Installing
+    );
+    let is_clickable = matches!(
+        workspace.update_status,
+        UpdateStatus::Available | UpdateStatus::ReadyToInstall
+    );
+    let tip: SharedString = match workspace.update_status {
+        UpdateStatus::Available => format!("Install update {version_label}").into(),
+        UpdateStatus::Downloading => format!("Downloading update {version_label}…").into(),
+        UpdateStatus::ReadyToInstall => {
+            if workspace.auto_update_enabled {
+                format!("Install update {version_label} now (or on close)").into()
+            } else {
+                format!("Install update {version_label} & restart").into()
+            }
+        }
+        UpdateStatus::Installing => format!("Installing update {version_label}…").into(),
+        _ => "Software update".into(),
+    };
+
+    let mut btn = div()
+        .id("rail-update-pill")
+        .w(px(36.0))
+        .h(px(36.0))
+        .rounded(px(7.0))
+        .bg(if is_ready {
+            theme.add_bg
+        } else {
+            theme.accent_soft
+        })
+        .border_1()
+        .border_color(if is_ready {
+            theme.add_text
+        } else {
+            theme.accent
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(move |_window, cx| tooltip_view(tip.clone(), cx))
+        .child(render_icon(
+            IconName::Download,
+            15.0,
+            if is_ready {
+                theme.add_text
+            } else {
+                theme.accent
+            },
+        ));
+
+    if is_clickable {
+        btn = btn
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .active(|s| s.opacity(0.82))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.install_available_update(cx);
+            }));
+    }
+
+    btn
 }

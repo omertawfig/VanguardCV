@@ -1,4 +1,4 @@
-// VanguardCV — Classic Serif resume template.
+// VanguardCV — Classic Serif resume template (English / LTR).
 //
 // This file is prepended to a generated `#cv((...))` call by
 // `src/pdf/typst_compiler.rs`. All user text arrives as escaped Typst strings
@@ -14,7 +14,7 @@
     paper: "a4",
     margin: (top: 0.6in, bottom: 0.6in, left: 0.65in, right: 0.65in),
   )
-  set text(font: "Libertinus Serif", size: 10pt, fill: black)
+  set text(font: ("Libertinus Serif", "Amiri"), size: 10pt, fill: black)
   set par(leading: 0.55em, spacing: 0.6em, justify: false)
 
   // -------------------------------------------------------------------------
@@ -28,7 +28,12 @@
       #linebreak()
     ]
     #if data.contacts.len() > 0 [
-      #text(size: 9.5pt)[#data.contacts.join(" | ")]
+      #text(size: 9.5pt)[
+        #for (i, item) in data.contacts.enumerate() {
+          if i > 0 [ | ]
+          [#item.text]
+        }
+      ]
     ]
     #if data.links.len() > 0 [
       #if data.contacts.len() > 0 [ #linebreak() ]

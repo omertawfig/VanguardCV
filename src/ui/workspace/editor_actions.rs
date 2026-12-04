@@ -5,11 +5,47 @@ impl WorkspaceView {
     // Editor CRUD: Rename CV, Sections, Summary, Entries, Bullets, Categories
     // -----------------------------------------------------------------------
 
+    pub fn active_doc_is_rtl(&self) -> bool {
+        self.active_document()
+            .map(|d| d.body.language.is_rtl())
+            .unwrap_or(false)
+    }
+
+    pub fn sync_editor_input_rtl(&self, is_rtl: bool, cx: &mut Context<Self>) {
+        for input in [
+            &self.rename_title_input,
+            &self.sec_title_input,
+            &self.rename_section_input,
+            &self.summary_text_input,
+            &self.entry_org_input,
+            &self.entry_role_input,
+            &self.entry_start_input,
+            &self.entry_end_input,
+            &self.bullet_text_input,
+            &self.cat_label_input,
+            &self.cat_items_input,
+            &self.pii_name_input,
+            &self.pii_headline_input,
+            &self.pii_location_input,
+            &self.social_platform_input,
+            &self.custom_field_label_input,
+            &self.custom_field_value_input,
+            &self.proposal_edit_input,
+        ] {
+            input.update(cx, |i, cx| {
+                i.set_rtl(is_rtl);
+                cx.notify();
+            });
+        }
+    }
+
     pub fn open_rename_dialog(&mut self, cx: &mut Context<Self>) {
         let Some(title) = self.active_document().map(|d| d.title.clone()) else {
             return;
         };
+        let is_rtl = self.active_doc_is_rtl();
         self.rename_title_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(title);
             cx.notify();
         });
@@ -33,7 +69,9 @@ impl WorkspaceView {
     }
 
     pub fn open_add_section_dialog(&mut self, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.sec_title_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -42,9 +80,14 @@ impl WorkspaceView {
     }
 
     pub fn execute_add_section(&mut self, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         let title = self.sec_title_input.read(cx).text().trim().to_string();
         let final_title = if title.is_empty() {
-            "New Section".to_string()
+            if is_rtl {
+                "قسم جديد".to_string()
+            } else {
+                "New Section".to_string()
+            }
         } else {
             title
         };
@@ -85,12 +128,14 @@ impl WorkspaceView {
     }
 
     pub fn open_rename_section_dialog(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         let current = self
             .active_document()
             .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
             .map(|s| s.title.clone())
             .unwrap_or_default();
         self.rename_section_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(current);
             cx.notify();
         });
@@ -138,6 +183,7 @@ impl WorkspaceView {
     }
 
     pub fn open_edit_summary_dialog(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         let current = self
             .active_document()
             .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
@@ -147,6 +193,7 @@ impl WorkspaceView {
             })
             .unwrap_or_default();
         self.summary_text_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(current);
             cx.notify();
         });
@@ -174,21 +221,26 @@ impl WorkspaceView {
     }
 
     pub fn open_add_entry_dialog(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_entry_id = None;
         self.entry_is_current = false;
         self.entry_org_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
         self.entry_role_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
         self.entry_start_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
         self.entry_end_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -224,21 +276,26 @@ impl WorkspaceView {
             return;
         };
 
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_entry_id = Some(entry_id);
         self.entry_is_current = is_current;
         self.entry_org_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(org);
             cx.notify();
         });
         self.entry_role_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(role);
             cx.notify();
         });
         self.entry_start_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(start);
             cx.notify();
         });
         self.entry_end_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(end);
             cx.notify();
         });
@@ -334,8 +391,10 @@ impl WorkspaceView {
         entry_id: Option<ItemId>,
         cx: &mut Context<Self>,
     ) {
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_bullet_id = None;
         self.bullet_text_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -371,8 +430,10 @@ impl WorkspaceView {
             return;
         };
 
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_bullet_id = Some(bullet_id);
         self.bullet_text_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(text);
             cx.notify();
         });
@@ -482,13 +543,16 @@ impl WorkspaceView {
     }
 
     pub fn open_add_category_dialog(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.editing_category_id = None;
-        self.cat_separator = ", ".to_string();
+        self.cat_separator = if is_rtl { "، " } else { ", " }.to_string();
         self.cat_label_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
         self.cat_items_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -504,6 +568,8 @@ impl WorkspaceView {
         category_id: ItemId,
         cx: &mut Context<Self>,
     ) {
+        let is_rtl = self.active_doc_is_rtl();
+        let default_sep = if is_rtl { "، " } else { ", " };
         let Some((label, items_joined, separator)) = self
             .active_document()
             .and_then(|doc| doc.body.sections.iter().find(|s| s.id == section_id))
@@ -515,11 +581,11 @@ impl WorkspaceView {
             })
             .map(|cat| {
                 let sep = if cat.separator.is_empty() {
-                    ", ".to_string()
+                    default_sep.to_string()
                 } else {
                     cat.separator.clone()
                 };
-                (cat.category_label.clone(), cat.items.join(", "), sep)
+                (cat.category_label.clone(), cat.items.join(default_sep), sep)
             })
         else {
             return;
@@ -528,10 +594,12 @@ impl WorkspaceView {
         self.editing_category_id = Some(category_id);
         self.cat_separator = separator;
         self.cat_label_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(label);
             cx.notify();
         });
         self.cat_items_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(items_joined);
             cx.notify();
         });
@@ -554,7 +622,7 @@ impl WorkspaceView {
             return;
         }
         let items: Vec<String> = items_raw
-            .split([',', '\n'])
+            .split([',', '،', '\n'])
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -641,26 +709,32 @@ impl WorkspaceView {
     // -----------------------------------------------------------------------
 
     pub fn open_edit_contact_dialog(&mut self, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         let Some(h) = self.active_document().map(|d| d.pii_header.clone()) else {
             return;
         };
         self.pii_name_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(h.full_name);
             cx.notify();
         });
         self.pii_headline_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(h.headline_job_title.unwrap_or_default());
             cx.notify();
         });
         self.pii_email_input.update(cx, |i, cx| {
+            i.set_rtl(false);
             i.set_value(h.email.unwrap_or_default());
             cx.notify();
         });
         self.pii_phone_input.update(cx, |i, cx| {
+            i.set_rtl(false);
             i.set_value(h.phone.unwrap_or_default());
             cx.notify();
         });
         self.pii_location_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(h.location.unwrap_or_default());
             cx.notify();
         });
@@ -691,7 +765,9 @@ impl WorkspaceView {
     }
 
     pub fn open_add_social_dialog(&mut self, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.social_platform_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -707,7 +783,9 @@ impl WorkspaceView {
     }
 
     pub fn open_edit_social_dialog(&mut self, link: &SocialLink, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.social_platform_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(link.platform.clone());
             cx.notify();
         });
@@ -818,11 +896,14 @@ impl WorkspaceView {
     }
 
     pub fn open_add_custom_field_dialog(&mut self, cx: &mut Context<Self>) {
+        let is_rtl = self.active_doc_is_rtl();
         self.custom_field_label_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
         self.custom_field_value_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value("");
             cx.notify();
         });
@@ -834,11 +915,14 @@ impl WorkspaceView {
         field: &CustomHeaderField,
         cx: &mut Context<Self>,
     ) {
+        let is_rtl = self.active_doc_is_rtl();
         self.custom_field_label_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(field.label.clone());
             cx.notify();
         });
         self.custom_field_value_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
             i.set_value(field.value.clone());
             cx.notify();
         });
@@ -943,7 +1027,10 @@ impl WorkspaceView {
                     .map(|s| match &s.kind {
                         SectionKind::Summary { .. } => true,
                         SectionKind::TimelineEntries { .. } => {
-                            s.title.to_lowercase().contains("experience")
+                            let lower = s.title.to_lowercase();
+                            lower.contains("experience")
+                                || s.title.contains("الخبر")
+                                || s.title.contains("خبر")
                         }
                         _ => false,
                     })
@@ -959,6 +1046,29 @@ impl WorkspaceView {
             .copied()
             .unwrap_or(true);
         self.expanded_entries.insert(entry_id, !current);
+    }
+
+
+    /// Switches the active CV's document language & PDF/DOCX template direction
+    /// (`English` LTR vs `Arabic` RTL) and immediately re-renders the live PDF.
+    pub fn set_active_document_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
+        let Some(active_id) = self.active_doc_id else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(doc) = self.documents.iter_mut().find(|d| d.id == active_id)
+            && doc.body.language != language
+        {
+            doc.body.language = language;
+            changed = true;
+        }
+        if changed {
+            self.sync_editor_input_rtl(language.is_rtl(), cx);
+            self.persist_active_doc(cx);
+            self.trigger_pdf_preview_render(cx);
+            self.notify(format!("Template switched to {}.", language.template_label()));
+        }
     }
 
     pub fn toggle_section_enabled(&mut self, sec_id: ItemId, cx: &mut Context<Self>) {

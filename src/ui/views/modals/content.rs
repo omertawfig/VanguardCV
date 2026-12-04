@@ -10,11 +10,23 @@ use crate::ui::theme::Theme;
 use crate::ui::workspace::WorkspaceView;
 
 use super::modal_frame;
+
+fn render_field_label(label: &'static str, is_rtl: bool, theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .when(is_rtl, |d| d.text_right())
+        .text_size(px(12.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.secondary)
+        .child(label)
+}
+
 pub(super) fn render_edit_summary_modal(
     workspace: &WorkspaceView,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
     let body = div()
         .flex()
         .flex_col()
@@ -24,16 +36,13 @@ pub(super) fn render_edit_summary_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Summary paragraph"),
-                )
-                .child(
-                    render_multiline_input_box(workspace.summary_text_input.clone(), 180.0, theme, cx),
-                ),
+                .child(render_field_label("Summary paragraph", is_rtl, theme))
+                .child(render_multiline_input_box(
+                    workspace.summary_text_input.clone(),
+                    180.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
@@ -79,13 +88,13 @@ pub(super) fn render_edit_summary_modal(
     )
 }
 
-
 pub(super) fn render_rename_section_modal(
     workspace: &WorkspaceView,
     section_id: ItemId,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
     let body = div()
         .flex()
         .flex_col()
@@ -95,16 +104,13 @@ pub(super) fn render_rename_section_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Section title"),
-                )
-                .child(
-                    render_input_box(workspace.rename_section_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_field_label("Section title", is_rtl, theme))
+                .child(render_input_box(
+                    workspace.rename_section_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
@@ -156,10 +162,15 @@ pub(super) fn render_rename_section_modal(
                 ),
         );
 
+    let subtitle = if is_rtl {
+        "Displayed as the section heading in your Arabic PDF."
+    } else {
+        "Rendered uppercase as the section heading in your PDF."
+    };
     modal_frame(
         workspace,
         "Rename section",
-        Some("Rendered uppercase as the section heading in your PDF."),
+        Some(subtitle),
         false,
         theme,
         cx,
@@ -167,13 +178,18 @@ pub(super) fn render_rename_section_modal(
     )
 }
 
-
 pub(super) fn render_edit_entry_modal(
     workspace: &WorkspaceView,
     is_new: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
+    let current_hint = if is_rtl {
+        "Current role (renders '(حالياً)' in PDF)"
+    } else {
+        "Current role (renders '(Currently)' in PDF)"
+    };
     let body = div()
         .flex()
         .flex_col()
@@ -183,36 +199,31 @@ pub(super) fn render_edit_entry_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Organization"),
-                )
-                .child(
-                    render_input_box(workspace.entry_org_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_field_label("Organization", is_rtl, theme))
+                .child(render_input_box(
+                    workspace.entry_org_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Role or qualification"),
-                )
-                .child(
-                    render_input_box(workspace.entry_role_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_field_label("Role or qualification", is_rtl, theme))
+                .child(render_input_box(
+                    workspace.entry_role_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
                 .flex()
+                .when(is_rtl, |d| d.flex_row_reverse())
                 .gap(px(10.0))
                 .child(
                     div()
@@ -221,16 +232,13 @@ pub(super) fn render_edit_entry_modal(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.secondary)
-                                .child("Start date"),
-                        )
-                        .child(
-                            render_input_box(workspace.entry_start_input.clone(), 34.0, theme, cx),
-                        ),
+                        .child(render_field_label("Start date", is_rtl, theme))
+                        .child(render_input_box(
+                            workspace.entry_start_input.clone(),
+                            34.0,
+                            theme,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
@@ -240,25 +248,27 @@ pub(super) fn render_edit_entry_modal(
                         .flex_col()
                         .gap(px(4.0))
                         .when(workspace.entry_is_current, |d| d.opacity(0.45))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.secondary)
-                                .child(if workspace.entry_is_current {
-                                    "End date (ignored while current)"
-                                } else {
-                                    "End date"
-                                }),
-                        )
-                        .child(
-                            render_input_box(workspace.entry_end_input.clone(), 34.0, theme, cx),
-                        ),
+                        .child(render_field_label(
+                            if workspace.entry_is_current {
+                                "End date (ignored while current)"
+                            } else {
+                                "End date"
+                            },
+                            is_rtl,
+                            theme,
+                        ))
+                        .child(render_input_box(
+                            workspace.entry_end_input.clone(),
+                            34.0,
+                            theme,
+                            cx,
+                        )),
                 ),
         )
         .child(
             div()
                 .flex()
+                .when(is_rtl, |d| d.flex_row_reverse())
                 .items_center()
                 .justify_between()
                 .p(px(8.0))
@@ -268,7 +278,7 @@ pub(super) fn render_edit_entry_modal(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.text)
-                        .child("Current role (renders '(Currently)' in PDF)"),
+                        .child(current_hint),
                 )
                 .child(render_toggle(
                     "entry-is-current-toggle",
@@ -343,13 +353,13 @@ pub(super) fn render_edit_entry_modal(
     )
 }
 
-
 pub(super) fn render_edit_bullet_modal(
     workspace: &WorkspaceView,
     is_new: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
     let body = div()
         .flex()
         .flex_col()
@@ -359,16 +369,13 @@ pub(super) fn render_edit_bullet_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Achievement"),
-                )
-                .child(
-                    render_multiline_input_box(workspace.bullet_text_input.clone(), 140.0, theme, cx),
-                ),
+                .child(render_field_label("Achievement", is_rtl, theme))
+                .child(render_multiline_input_box(
+                    workspace.bullet_text_input.clone(),
+                    140.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
@@ -437,18 +444,27 @@ pub(super) fn render_edit_bullet_modal(
     )
 }
 
-
 pub(super) fn render_edit_category_modal(
     workspace: &WorkspaceView,
     is_new: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
-    let separators = [
-        (", ", "Comma (, )"),
-        (" · ", "Dot ( · )"),
-        (" - ", "Dash ( - )"),
-    ];
+    let is_rtl = workspace.active_doc_is_rtl();
+    let separators: Vec<(&'static str, &'static str)> = if is_rtl {
+        vec![
+            ("، ", "Arabic comma (، )"),
+            (", ", "Comma (, )"),
+            (" · ", "Dot ( · )"),
+            (" - ", "Dash ( - )"),
+        ]
+    } else {
+        vec![
+            (", ", "Comma (, )"),
+            (" · ", "Dot ( · )"),
+            (" - ", "Dash ( - )"),
+        ]
+    };
     let current_sep = workspace.cat_separator.clone();
 
     let body = div()
@@ -460,48 +476,41 @@ pub(super) fn render_edit_category_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Category name"),
-                )
-                .child(
-                    render_input_box(workspace.cat_label_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_field_label("Category name", is_rtl, theme))
+                .child(render_input_box(
+                    workspace.cat_label_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Skills (comma or newline separated)"),
-                )
-                .child(
-                    render_multiline_input_box(workspace.cat_items_input.clone(), 96.0, theme, cx),
-                ),
+                .child(render_field_label(
+                    "Skills (comma or newline separated)",
+                    is_rtl,
+                    theme,
+                ))
+                .child(render_multiline_input_box(
+                    workspace.cat_items_input.clone(),
+                    96.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("PDF separator style"),
-                )
+                .child(render_field_label("PDF separator style", is_rtl, theme))
                 .child(
                     div()
                         .flex()
+                        .when(is_rtl, |d| d.flex_row_reverse())
                         .flex_wrap()
                         .gap(px(8.0))
                         .children(separators.iter().map(|&(sep, label)| {
@@ -587,12 +596,12 @@ pub(super) fn render_edit_category_modal(
     )
 }
 
-
 pub(super) fn render_add_section_modal(
     workspace: &WorkspaceView,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
     let types = [
         "Timeline entries",
         "Paragraph summary",
@@ -610,32 +619,24 @@ pub(super) fn render_add_section_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Section title"),
-                )
-                .child(
-                    render_input_box(workspace.sec_title_input.clone(), 34.0, theme, cx),
-                ),
+                .child(render_field_label("Section title", is_rtl, theme))
+                .child(render_input_box(
+                    workspace.sec_title_input.clone(),
+                    34.0,
+                    theme,
+                    cx,
+                )),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Content structure"),
-                )
+                .child(render_field_label("Content structure", is_rtl, theme))
                 .child(
                     div()
                         .flex()
+                        .when(is_rtl, |d| d.flex_row_reverse())
                         .flex_wrap()
                         .gap(px(8.0))
                         .children(types.iter().map(|&t| {
@@ -698,7 +699,6 @@ pub(super) fn render_add_section_modal(
     )
 }
 
-
 pub(super) fn render_rewrite_bullet_modal(
     workspace: &WorkspaceView,
     section_id: ItemId,
@@ -706,6 +706,7 @@ pub(super) fn render_rewrite_bullet_modal(
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let is_rtl = workspace.active_doc_is_rtl();
     let bullet_text = workspace
         .find_bullet_text(section_id, bullet_id)
         .unwrap_or_else(|| "(Achievement not found)".to_string());
@@ -733,6 +734,7 @@ pub(super) fn render_rewrite_bullet_modal(
                 .border_color(theme.border_soft)
                 .child(
                     div()
+                        .when(is_rtl, |d| d.text_right())
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted)
@@ -740,6 +742,7 @@ pub(super) fn render_rewrite_bullet_modal(
                 )
                 .child(
                     div()
+                        .when(is_rtl, |d| d.text_right())
                         .text_size(px(13.0))
                         .line_height(px(18.0))
                         .text_color(theme.text)
@@ -831,6 +834,7 @@ pub(super) fn render_rewrite_bullet_modal(
                 .gap(px(6.0))
                 .child(
                     div()
+                        .when(is_rtl, |d| d.text_right())
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
@@ -911,7 +915,6 @@ pub(super) fn render_rewrite_bullet_modal(
     )
 }
 
-
 pub(super) fn render_confirm_delete_section_modal(
     workspace: &WorkspaceView,
     section_id: ItemId,
@@ -927,15 +930,27 @@ pub(super) fn render_confirm_delete_section_modal(
                 format!(
                     "{} {} · {} {}",
                     entries.len(),
-                    if entries.len() == 1 { "entry" } else { "entries" },
+                    if entries.len() == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    },
                     bullets,
-                    if bullets == 1 { "achievement" } else { "achievements" }
+                    if bullets == 1 {
+                        "achievement"
+                    } else {
+                        "achievements"
+                    }
                 )
             }
             SectionKind::CategorizedInlineList { categories } => format!(
                 "{} {}",
                 categories.len(),
-                if categories.len() == 1 { "skill category" } else { "skill categories" }
+                if categories.len() == 1 {
+                    "skill category"
+                } else {
+                    "skill categories"
+                }
             ),
             SectionKind::SimpleBulletList { items } => format!(
                 "{} {}",
