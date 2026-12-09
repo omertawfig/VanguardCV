@@ -44,7 +44,7 @@ static RE_IPV6: OnceLock<Regex> = OnceLock::new();
 
 fn re_email() -> &'static Regex {
     RE_EMAIL
-        .get_or_init(|| Regex::new(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}").unwrap())
+        .get_or_init(|| Regex::new(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}").expect("valid static email regex"))
 }
 
 fn re_phone() -> &'static Regex {
@@ -55,7 +55,7 @@ fn re_phone() -> &'static Regex {
         Regex::new(
             r"\+?[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}][\s\-\(\).0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]{6,}[0-9\u{0660}-\u{0669}\u{06F0}-\u{06F9}]",
         )
-        .unwrap()
+        .expect("valid static phone regex")
     })
 }
 
@@ -68,7 +68,7 @@ fn normalize_digit_char(c: char) -> char {
 }
 
 fn re_url() -> &'static Regex {
-    RE_URL.get_or_init(|| Regex::new(r#"https?://[^\s"'<>]+"#).unwrap())
+    RE_URL.get_or_init(|| Regex::new(r#"https?://[^\s"'<>]+"#).expect("valid static url regex"))
 }
 
 fn re_ipv4() -> &'static Regex {
@@ -76,14 +76,14 @@ fn re_ipv4() -> &'static Regex {
         Regex::new(
             r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b",
         )
-        .unwrap()
+        .expect("valid static ipv4 regex")
     })
 }
 
 fn re_ipv6() -> &'static Regex {
     RE_IPV6.get_or_init(|| {
         // Simplified: colon-separated hex groups (covers most practical cases)
-        Regex::new(r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b").unwrap()
+        Regex::new(r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b").expect("valid static ipv6 regex")
     })
 }
 

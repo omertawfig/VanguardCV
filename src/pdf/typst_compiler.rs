@@ -6,19 +6,23 @@
 //! on system fonts. Each call builds a fresh [`World`] around the generated
 //! source; the expensive standard library and font book are reused.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Duration};
+use typst::foundations::{Bytes, Datetime, Duration, NativeElement, Selector, Value};
+use typst::introspection::{Introspector, MetadataElem};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::{LazyHash, Scalar};
 use typst::{Library, LibraryExt, World};
 use typst_layout::PagedDocument;
+use uuid::Uuid;
 
 use crate::contracts::{
-    CvLanguage, CvSection, PiiContactHeader, RenderedPage, SanitizedCvBody, SectionKind,
+    CvLanguage, CvSection, PdfFlowItemKey, PdfPageLayout, PiiContactHeader, RenderedPage,
+    RenderedPreview, SanitizedCvBody, SectionKind,
 };
 
 /// Bundled Libertinus Serif + Amiri Arabic faces (SIL Open Font License 1.1).
@@ -124,31 +128,97 @@ impl crate::contracts::PdfCompiler for TypstCompiler {
         }
 
         let document = self.compile_document(pii, body)?;
-        let options = typst_render::RenderOptions {
-            pixel_per_pt: Scalar::new(PREVIEW_PIXELS_PER_POINT),
-            render_bleed: false,
+        Ok(rasterize_document(&document, max_pages))
+    }
+
+    fn render_preview_with_layout(
+        &self,
+        pii: &PiiContactHeader,
+        body: &SanitizedCvBody,
+        max_pages: usize,
+    ) -> Result<RenderedPreview> {
+        let document = self.compile_document(pii, body)?;
+        let layout = extract_page_layout(&document);
+        let pages = rasterize_document(&document, max_pages);
+        Ok(RenderedPreview {
+            pages,
+            layout: Some(layout),
+        })
+    }
+}
+
+fn rasterize_document(document: &PagedDocument, max_pages: usize) -> Vec<RenderedPage> {
+    if max_pages == 0 {
+        return Vec::new();
+    }
+    let options = typst_render::RenderOptions {
+        pixel_per_pt: Scalar::new(PREVIEW_PIXELS_PER_POINT),
+        render_bleed: false,
+    };
+
+    let mut pages = Vec::new();
+    for (page_index, page) in document.pages().iter().take(max_pages).enumerate() {
+        let pixmap = typst_render::render(page, &options);
+        let width_px = pixmap.width();
+        let height_px = pixmap.height();
+
+        // tiny-skia stores premultiplied RGBA; the contract wants straight
+        // RGBA8 for GPUI.
+        let mut rgba = pixmap.data().to_vec();
+        unpremultiply_rgba(&mut rgba);
+
+        pages.push(RenderedPage {
+            page_index,
+            width_px,
+            height_px,
+            rgba,
+        });
+    }
+    pages
+}
+
+fn parse_metadata_key(raw: &str) -> Option<PdfFlowItemKey> {
+    let (prefix, id_str) = raw.split_once(':')?;
+    let id = Uuid::parse_str(id_str).ok()?;
+    match prefix {
+        "sec" => Some(PdfFlowItemKey::SectionHeader(id)),
+        "sum" => Some(PdfFlowItemKey::SummaryBody(id)),
+        "ent" => Some(PdfFlowItemKey::EntryHeader(id)),
+        "bul" => Some(PdfFlowItemKey::Bullet(id)),
+        "cat" => Some(PdfFlowItemKey::SkillCategory(id)),
+        _ => None,
+    }
+}
+
+/// Queries zero-size #metadata(...) markers placed inside the Typst templates
+/// to record the exact 0-based PDF page of every rendered CV item.
+fn extract_page_layout(document: &PagedDocument) -> PdfPageLayout {
+    let introspector = document.introspector();
+    let selector = Selector::Elem(MetadataElem::ELEM, None);
+    let mut item_pages = HashMap::new();
+
+    for elem in introspector.query(&selector).iter() {
+        let Some(meta) = elem.to_packed::<MetadataElem>() else {
+            continue;
         };
-
-        let mut pages = Vec::new();
-        for (page_index, page) in document.pages().iter().take(max_pages).enumerate() {
-            let pixmap = typst_render::render(page, &options);
-            let width_px = pixmap.width();
-            let height_px = pixmap.height();
-
-            // tiny-skia stores premultiplied RGBA; the contract wants straight
-            // RGBA8 for GPUI.
-            let mut rgba = pixmap.data().to_vec();
-            unpremultiply_rgba(&mut rgba);
-
-            pages.push(RenderedPage {
-                page_index,
-                width_px,
-                height_px,
-                rgba,
-            });
+        let Value::Str(raw) = &meta.value else {
+            continue;
+        };
+        let Some(key) = parse_metadata_key(raw.as_str()) else {
+            continue;
+        };
+        let Some(loc) = elem.location() else {
+            continue;
+        };
+        if let Some(pos) = introspector.position(loc) {
+            let page_idx = pos.page.get().saturating_sub(1);
+            item_pages.entry(key).or_insert(page_idx);
         }
+    }
 
-        Ok(pages)
+    PdfPageLayout {
+        page_count: document.pages().len(),
+        item_pages,
     }
 }
 
@@ -293,7 +363,7 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
     source.push_str(",\n  headline: ");
     source.push_str(&typst_option(pii.headline_job_title.as_deref()));
 
-    let contacts = pii
+    let contacts: Vec<String> = pii
         .contact_display_items()
         .into_iter()
         .map(|item| {
@@ -305,9 +375,9 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
         })
         .collect();
     source.push_str(",\n  contacts: ");
-    source.push_str(&typst_array(contacts));
+    source.push_str(&typst_array(&contacts));
 
-    let links = pii
+    let links: Vec<String> = pii
         .social_links
         .iter()
         .filter(|link| {
@@ -332,22 +402,23 @@ fn build_source(pii: &PiiContactHeader, body: &SanitizedCvBody) -> String {
         })
         .collect();
     source.push_str(",\n  links: ");
-    source.push_str(&typst_array(links));
+    source.push_str(&typst_array(&links));
 
-    let sections = body
+    let sections: Vec<String> = body
         .sections
         .iter()
         .filter(|section| section.enabled)
         .filter_map(|section| section_dict(section, body.language))
         .collect();
     source.push_str(",\n  sections: ");
-    source.push_str(&typst_array(sections));
+    source.push_str(&typst_array(&sections));
 
     source.push_str(",\n))\n");
     source
 }
 
 fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
+    let sec_id = typst_string(&section.id.to_string());
     let title = typst_string(&section.title);
     match &section.kind {
         SectionKind::Summary { text } => {
@@ -355,7 +426,7 @@ fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
                 return None;
             }
             Some(format!(
-                "(title: {title}, kind: \"summary\", text: {})",
+                "(id: {sec_id}, title: {title}, kind: \"summary\", text: {})",
                 typst_string(text)
             ))
         }
@@ -364,25 +435,32 @@ fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
                 .iter()
                 .filter(|entry| entry.enabled)
                 .map(|entry| {
-                    let bullets = entry
+                    let bullets: Vec<String> = entry
                         .bullets
                         .iter()
                         .filter(|bullet| bullet.enabled && !bullet.text.trim().is_empty())
-                        .map(|bullet| typst_string(&bullet.text))
+                        .map(|bullet| {
+                            format!(
+                                "(id: {}, text: {})",
+                                typst_string(&bullet.id.to_string()),
+                                typst_string(&bullet.text),
+                            )
+                        })
                         .collect();
-                    let tags = entry
+                    let tags: Vec<String> = entry
                         .tags
                         .iter()
                         .filter(|tag| !tag.trim().is_empty())
                         .map(|tag| typst_string(tag))
                         .collect();
                     format!(
-                        "(heading: {}, secondary: {}, dates: {}, bullets: {}, tags: {})",
+                        "(id: {}, heading: {}, secondary: {}, dates: {}, bullets: {}, tags: {})",
+                        typst_string(&entry.id.to_string()),
                         typst_string(&entry.primary_heading),
                         typst_option(entry.secondary_heading.as_deref()),
                         typst_string(&entry.date_range_for(language)),
-                        typst_array(bullets),
-                        typst_array(tags),
+                        typst_array(&bullets),
+                        typst_array(&tags),
                     )
                 })
                 .collect();
@@ -390,8 +468,8 @@ fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
                 return None;
             }
             Some(format!(
-                "(title: {title}, kind: \"timeline\", entries: {})",
-                typst_array(entries)
+                "(id: {sec_id}, title: {title}, kind: \"timeline\", entries: {})",
+                typst_array(&entries)
             ))
         }
         SectionKind::CategorizedInlineList { categories } => {
@@ -408,17 +486,18 @@ fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
                     } else {
                         category.separator.as_str()
                     };
-                    let items = category
+                    let items: Vec<String> = category
                         .items
                         .iter()
                         .filter(|item| !item.trim().is_empty())
                         .map(|item| typst_string(item))
                         .collect();
                     format!(
-                        "(label: {}, separator: {}, items: {})",
+                        "(id: {}, label: {}, separator: {}, items: {})",
+                        typst_string(&category.id.to_string()),
                         typst_string(&category.category_label),
                         typst_string(separator),
-                        typst_array(items),
+                        typst_array(&items),
                     )
                 })
                 .collect();
@@ -426,22 +505,28 @@ fn section_dict(section: &CvSection, language: CvLanguage) -> Option<String> {
                 return None;
             }
             Some(format!(
-                "(title: {title}, kind: \"inline\", categories: {})",
-                typst_array(categories)
+                "(id: {sec_id}, title: {title}, kind: \"inline\", categories: {})",
+                typst_array(&categories)
             ))
         }
         SectionKind::SimpleBulletList { items } => {
             let items: Vec<String> = items
                 .iter()
                 .filter(|item| item.enabled && !item.text.trim().is_empty())
-                .map(|item| typst_string(&item.text))
+                .map(|item| {
+                    format!(
+                        "(id: {}, text: {})",
+                        typst_string(&item.id.to_string()),
+                        typst_string(&item.text),
+                    )
+                })
                 .collect();
             if items.is_empty() {
                 return None;
             }
             Some(format!(
-                "(title: {title}, kind: \"bullets\", items: {})",
-                typst_array(items)
+                "(id: {sec_id}, title: {title}, kind: \"bullets\", items: {})",
+                typst_array(&items)
             ))
         }
     }
@@ -478,7 +563,7 @@ fn typst_option(value: Option<&str>) -> String {
 
 /// Formats a tuple/array literal, including the required trailing comma for a
 /// single element.
-fn typst_array(items: Vec<String>) -> String {
+fn typst_array(items: &[String]) -> String {
     match items.len() {
         0 => "()".to_string(),
         1 => format!("({},)", items[0]),
@@ -601,8 +686,8 @@ mod tests {
 
     #[test]
     fn single_element_array_has_trailing_comma() {
-        assert_eq!(typst_array(vec!["\"a\"".into()]), "(\"a\",)");
-        assert_eq!(typst_array(Vec::new()), "()");
+        assert_eq!(typst_array(&["\"a\"".to_string()]), "(\"a\",)");
+        assert_eq!(typst_array(&[]), "()");
     }
 
     #[test]
@@ -759,5 +844,42 @@ mod tests {
 
         let pdf = compiler.compile_to_pdf(&pii, &body).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn render_preview_with_layout_tracks_all_rendered_items() {
+        let compiler = TypstCompiler::new().unwrap();
+        let (pii, body) = sample();
+        let preview = compiler.render_preview_with_layout(&pii, &body, 10).unwrap();
+        let layout = preview.layout.expect("layout must be extracted");
+        assert_eq!(layout.page_count, preview.pages.len());
+        assert_eq!(layout.page_count, 1);
+
+        for sec in body.sections.iter().filter(|s| s.enabled) {
+            assert_eq!(
+                layout.item_pages.get(&PdfFlowItemKey::SectionHeader(sec.id)),
+                Some(&0),
+                "missing section header {}",
+                sec.title
+            );
+        }
+
+        let (ar_pii, ar_body) = arabic_sample();
+        let ar_preview = compiler
+            .render_preview_with_layout(&ar_pii, &ar_body, 10)
+            .unwrap();
+        let ar_layout = ar_preview.layout.expect("Arabic layout must be extracted");
+        assert_eq!(ar_layout.page_count, ar_preview.pages.len());
+        assert_eq!(ar_layout.page_count, 1);
+        for sec in ar_body.sections.iter().filter(|s| s.enabled) {
+            assert_eq!(
+                ar_layout
+                    .item_pages
+                    .get(&PdfFlowItemKey::SectionHeader(sec.id)),
+                Some(&0),
+                "missing Arabic section header {}",
+                sec.title
+            );
+        }
     }
 }

@@ -182,40 +182,17 @@ impl Render for WorkspaceView {
                                                     "Back to CV editor",
                                                 ),
                                             };
-                                            el.child(
-                                                div()
-                                                    .id("topbar-back-btn")
-                                                    .cursor_pointer()
-                                                    .flex_shrink_0()
-                                                    .w(px(28.0))
-                                                    .h(px(28.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .bg(theme.surface)
-                                                    .border_1()
-                                                    .border_color(theme.border_soft)
-                                                    .hover(|s| {
-                                                        s.bg(theme.hover)
-                                                            .border_color(theme.border)
-                                                    })
-                                                    .active(|s| s.bg(theme.surface_elevated))
-                                                    .tooltip(move |_window, cx| {
-                                                        tooltip_view(back_tip, cx)
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.navigate_to(back_target, cx);
-                                                            cx.notify();
-                                                        },
-                                                    ))
-                                                    .child(render_icon(
-                                                        IconName::ArrowLeft,
-                                                        14.0,
-                                                        theme.text,
-                                                    )),
-                                            )
+                                            el.child(render_icon_button(
+                                                "topbar-back-btn",
+                                                IconName::ArrowLeft,
+                                                back_tip,
+                                                false,
+                                                &theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.navigate_to(back_target, cx);
+                                                    cx.notify();
+                                                }),
+                                            ))
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
@@ -252,7 +229,7 @@ impl Render for WorkspaceView {
                                                 .child(render_icon(
                                                     IconName::Lock,
                                                     12.0,
-                                                    theme.accent,
+                                                    theme.accent_icon,
                                                 ))
                                                 .child(if is_dirty {
                                                     "Saving…"
@@ -408,7 +385,7 @@ impl Render for WorkspaceView {
                         .rounded(px(6.0))
                         .bg(theme.surface)
                         .border_1()
-                        .border_color(if is_err { theme.accent } else { theme.border })
+                        .border_color(if is_err { theme.accent_border } else { theme.border })
                         .shadow_lg()
                         .child(render_icon(
                             if is_err {

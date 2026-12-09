@@ -289,7 +289,7 @@ pub fn render_jobs_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceVie
                             .rounded(px(6.0))
                             .bg(theme.accent_soft)
                             .border_1()
-                            .border_color(theme.accent)
+                            .border_color(theme.accent_border)
                             .flex()
                             .items_center()
                             .gap(px(9.0))
@@ -316,7 +316,7 @@ pub fn render_jobs_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceVie
                                     .flex_wrap()
                                     .gap_x(px(5.0))
                                     .gap_y(px(3.0))
-                                    .text_size(px(12.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child("Search profiles or criteria changed — click")
@@ -556,7 +556,7 @@ fn render_controls_card(
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.accent_text)
-                                        .child(render_icon(IconName::Lock, 10.5, theme.accent))
+                                        .child(render_icon(IconName::Lock, 10.5, theme.accent_icon))
                                         .child("PII stripped before AI"),
                                 ),
                         )
@@ -594,7 +594,7 @@ fn render_controls_card(
                                     .rounded(px(6.0))
                                     .border_1()
                                     .border_color(if is_selected {
-                                        theme.accent
+                                        theme.accent_border
                                     } else {
                                         theme.border
                                     })
@@ -603,7 +603,7 @@ fn render_controls_card(
                                     } else {
                                         theme.input
                                     })
-                                    .hover(|s| s.border_color(theme.accent))
+                                    .hover(|s| s.border_color(theme.accent_border))
                                     .text_size(px(12.0))
                                     .font_weight(if is_selected {
                                         FontWeight::SEMIBOLD
@@ -630,7 +630,7 @@ fn render_controls_card(
                                         },
                                         12.0,
                                         if is_selected {
-                                            theme.accent
+                                            theme.accent_icon
                                         } else {
                                             theme.secondary
                                         },
@@ -667,7 +667,7 @@ fn render_controls_card(
                                         .rounded(px(6.0))
                                         .border_1()
                                         .border_color(if is_all {
-                                            theme.accent
+                                            theme.accent_border
                                         } else {
                                             theme.border
                                         })
@@ -676,7 +676,7 @@ fn render_controls_card(
                                         } else {
                                             theme.input
                                         })
-                                        .hover(|s| s.border_color(theme.accent))
+                                        .hover(|s| s.border_color(theme.accent_border))
                                         .text_size(px(12.0))
                                         .font_weight(if is_all {
                                             FontWeight::SEMIBOLD
@@ -696,7 +696,7 @@ fn render_controls_card(
                                             IconName::Folder,
                                             12.0,
                                             if is_all {
-                                                theme.accent
+                                                theme.accent_icon
                                             } else {
                                                 theme.secondary
                                             },
@@ -760,7 +760,7 @@ fn render_controls_card(
                                         .rounded(px(4.0))
                                         .bg(theme.accent_soft)
                                         .border_1()
-                                        .border_color(theme.accent)
+                                        .border_color(theme.accent_border)
                                         .text_size(px(11.0))
                                         .text_color(theme.accent_text)
                                         .child("CV edited · refreshing saved keywords"),
@@ -1001,7 +1001,7 @@ fn render_controls_card(
                                 .rounded_full()
                                 .border_1()
                                 .border_color(if workspace.job_filters.remote_only {
-                                    theme.accent
+                                    theme.accent_border
                                 } else {
                                     theme.border
                                 })
@@ -1010,7 +1010,7 @@ fn render_controls_card(
                                 } else {
                                     theme.input
                                 })
-                                .hover(|s| s.border_color(theme.accent))
+                                .hover(|s| s.border_color(theme.accent_border))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if workspace.job_filters.remote_only {
@@ -1023,7 +1023,7 @@ fn render_controls_card(
                                     cx.notify();
                                 }))
                                 .when(workspace.job_filters.remote_only, |el| {
-                                    el.child(render_icon(IconName::Check, 11.5, theme.accent))
+                                    el.child(render_icon(IconName::Check, 11.5, theme.accent_icon))
                                 })
                                 .child("Remote only"),
                         )
@@ -1061,7 +1061,7 @@ fn render_controls_card(
                                         .rounded_full()
                                         .border_1()
                                         .border_color(if active || open {
-                                            theme.accent
+                                            theme.accent_border
                                         } else {
                                             theme.border
                                         })
@@ -1070,7 +1070,7 @@ fn render_controls_card(
                                         } else {
                                             theme.input
                                         })
-                                        .hover(|s| s.border_color(theme.accent))
+                                        .hover(|s| s.border_color(theme.accent_border))
                                         .text_size(px(12.0))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
@@ -1090,7 +1090,7 @@ fn render_controls_card(
                                         .child(render_icon(
                                             if open { IconName::Up } else { IconName::Down },
                                             11.0,
-                                            if active { theme.accent } else { theme.muted },
+                                            if active { theme.accent_icon } else { theme.muted },
                                         )),
                                 )
                                 .when(active, |wrap| {
@@ -1099,20 +1099,25 @@ fn render_controls_card(
                                             .id("jobs-country-clear-btn")
                                             .flex_shrink_0()
                                             .cursor_pointer()
-                                            .size(px(22.0))
+                                            .size(px(26.0))
                                             .rounded_full()
                                             .border_1()
-                                            .border_color(theme.border_soft)
+                                            .border_color(theme.border_control)
                                             .bg(theme.input)
-                                            .hover(|s| s.border_color(theme.accent).bg(theme.hover))
+                                            .hover(|s| {
+                                                s.border_color(theme.accent_border).bg(theme.hover)
+                                            })
                                             .flex()
                                             .items_center()
                                             .justify_center()
+                                            .tooltip(|_window, cx| {
+                                                tooltip_view("Clear country filter", cx)
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.set_job_country(None, cx);
                                                 cx.notify();
                                             }))
-                                            .child(render_icon(IconName::Close, 10.0, theme.muted)),
+                                            .child(render_icon(IconName::Close, 11.0, theme.secondary)),
                                     )
                                 })
                         })
@@ -1139,7 +1144,7 @@ fn render_controls_card(
                                 .rounded_full()
                                 .border_1()
                                 .border_color(if active {
-                                    theme.accent
+                                    theme.accent_border
                                 } else {
                                     theme.border_soft
                                 })
@@ -1148,7 +1153,7 @@ fn render_controls_card(
                                 } else {
                                     theme.input
                                 })
-                                .hover(|s| s.border_color(theme.accent))
+                                .hover(|s| s.border_color(theme.accent_border))
                                 .text_size(px(12.0))
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
@@ -1185,7 +1190,7 @@ fn render_controls_card(
                                 .rounded_full()
                                 .border_1()
                                 .border_color(if active {
-                                    theme.accent
+                                    theme.accent_border
                                 } else {
                                     theme.border_soft
                                 })
@@ -1194,7 +1199,7 @@ fn render_controls_card(
                                 } else {
                                     theme.input
                                 })
-                                .hover(|s| s.border_color(theme.accent))
+                                .hover(|s| s.border_color(theme.accent_border))
                                 .text_size(px(12.0))
                                 .font_weight(if active {
                                     FontWeight::SEMIBOLD
@@ -1488,7 +1493,7 @@ fn render_profile_card(
         })
         .border_1()
         .border_color(if enabled {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border_soft
         })
@@ -1591,7 +1596,10 @@ fn render_profile_card(
                             } else {
                                 theme.transparent
                             })
-                            .hover(|s| s.border_color(theme.accent))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .hover(|s| s.border_color(theme.accent_border))
                             .text_size(px(11.0))
                             .text_color(if kw_enabled && enabled {
                                 theme.text
@@ -1602,11 +1610,10 @@ fn render_profile_card(
                                 this.toggle_job_profile_keyword(&pid_inner, &kw_inner, cx);
                                 cx.notify();
                             }))
-                            .child(if kw_enabled {
-                                kw.clone()
-                            } else {
-                                format!("× {kw}")
+                            .when(!kw_enabled, |d| {
+                                d.child(render_icon(IconName::Close, 9.5, theme.muted))
                             })
+                            .child(kw.clone())
                     })),
             )
         })
@@ -1767,7 +1774,7 @@ fn render_results_section(
                 .items_center()
                 .justify_center()
                 .gap(px(10.0))
-                .child(render_icon(IconName::Sparkles, 16.0, theme.accent))
+                .child(render_icon(IconName::Sparkles, 16.0, theme.accent_icon))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -2023,7 +2030,7 @@ fn render_job_card(
                             !can_tailor,
                             theme,
                             cx.listener(move |this, _, _, cx| {
-                                this.tailor_cv_for_job(job_for_tailor.clone(), cx);
+                                this.tailor_cv_for_job(&job_for_tailor, cx);
                                 cx.notify();
                             }),
                         )),
@@ -2185,7 +2192,7 @@ fn render_job_card(
                                     IconName::Down
                                 },
                                 11.0,
-                                theme.accent,
+                                theme.accent_icon,
                             )),
                     )
                 }),

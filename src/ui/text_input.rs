@@ -549,27 +549,12 @@ impl TextInput {
         self
     }
 
-    pub fn with_rtl(mut self, rtl: bool) -> Self {
-        self.rtl = rtl;
-        self
-    }
-
     pub fn set_rtl(&mut self, rtl: bool) {
         self.rtl = rtl;
     }
 
-    pub fn with_centered(mut self, centered: bool) -> Self {
-        self.centered = centered;
-        self
-    }
-
     pub fn set_centered(&mut self, centered: bool) {
         self.centered = centered;
-    }
-
-    pub fn with_auto_grow(mut self, auto_grow: bool) -> Self {
-        self.auto_grow = auto_grow;
-        self
     }
 
     pub fn set_auto_grow(&mut self, auto_grow: bool) {
@@ -583,11 +568,6 @@ impl TextInput {
 
     pub fn set_inherit_text_style(&mut self, inherit: bool) {
         self.inherit_text_style = inherit;
-    }
-
-    pub fn with_submit_on_enter(mut self, submit_on_enter: bool) -> Self {
-        self.submit_on_enter = submit_on_enter;
-        self
     }
 
     pub fn set_submit_on_enter(&mut self, submit_on_enter: bool) {

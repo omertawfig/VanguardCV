@@ -12,28 +12,30 @@ impl WorkspaceView {
     }
 
     pub fn sync_editor_input_rtl(&self, is_rtl: bool, cx: &mut Context<Self>) {
-        for input in [
-            &self.rename_title_input,
-            &self.sec_title_input,
-            &self.rename_section_input,
-            &self.summary_text_input,
-            &self.entry_org_input,
-            &self.entry_role_input,
-            &self.entry_start_input,
-            &self.entry_end_input,
-            &self.bullet_text_input,
-            &self.cat_label_input,
-            &self.cat_items_input,
-            &self.pii_name_input,
-            &self.pii_headline_input,
-            &self.pii_location_input,
-            &self.social_platform_input,
-            &self.custom_field_label_input,
-            &self.custom_field_value_input,
-            &self.proposal_edit_input,
-        ] {
+        let inputs: [(&Entity<TextInput>, &'static str); 18] = [
+            (&self.rename_title_input, placeholders::rename_cv(is_rtl)),
+            (&self.sec_title_input, placeholders::section_title(is_rtl)),
+            (&self.rename_section_input, placeholders::rename_section(is_rtl)),
+            (&self.summary_text_input, placeholders::summary_text(is_rtl)),
+            (&self.entry_org_input, placeholders::entry_org(is_rtl)),
+            (&self.entry_role_input, placeholders::entry_role(is_rtl)),
+            (&self.entry_start_input, placeholders::entry_start(is_rtl)),
+            (&self.entry_end_input, placeholders::entry_end(is_rtl)),
+            (&self.bullet_text_input, placeholders::bullet_text(is_rtl)),
+            (&self.cat_label_input, placeholders::cat_label(is_rtl)),
+            (&self.cat_items_input, placeholders::cat_items(is_rtl)),
+            (&self.pii_name_input, placeholders::pii_name(is_rtl)),
+            (&self.pii_headline_input, placeholders::pii_headline(is_rtl)),
+            (&self.pii_location_input, placeholders::pii_location(is_rtl)),
+            (&self.social_platform_input, placeholders::social_platform(is_rtl)),
+            (&self.custom_field_label_input, placeholders::custom_field_label(is_rtl)),
+            (&self.custom_field_value_input, placeholders::custom_field_value(is_rtl)),
+            (&self.proposal_edit_input, placeholders::proposal_edit(is_rtl)),
+        ];
+        for (input, placeholder) in inputs {
             input.update(cx, |i, cx| {
                 i.set_rtl(is_rtl);
+                i.set_placeholder(placeholder);
                 cx.notify();
             });
         }
@@ -1275,13 +1277,31 @@ impl WorkspaceView {
     // Typst Live Preview Rasterization
     // -----------------------------------------------------------------------
 
+    pub(super) fn clear_rendered_preview(&mut self) {
+        self.rendered_images.clear();
+        self.rendered_doc_id = None;
+        self.rendered_page_layout = None;
+        self.rendered_layout_revision = self.rendered_layout_revision.wrapping_add(1);
+        self.preview_error = None;
+    }
+
+    pub fn rendered_page_count_for(&self, doc_id: DocumentId) -> usize {
+        if self.rendered_doc_id != Some(doc_id) {
+            return 0;
+        }
+        self.rendered_page_layout
+            .as_ref()
+            .map(|layout| layout.page_count)
+            .unwrap_or(self.rendered_images.len())
+    }
+
     pub fn trigger_pdf_preview_render(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.active_document().cloned() else {
             self.is_rendering_pdf = false;
-            self.rendered_images.clear();
-            self.preview_error = None;
+            self.clear_rendered_preview();
             return;
         };
+        let doc_id = doc.id;
         let pdf_engine = self.services.pdf.clone();
         self.pdf_render_generation = self.pdf_render_generation.wrapping_add(1);
         let generation = self.pdf_render_generation;
@@ -1290,9 +1310,9 @@ impl WorkspaceView {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { pdf_engine.render_preview_pages(&doc.pii_header, &doc.body, 10) },
-                )
+                .spawn(async move {
+                    pdf_engine.render_preview_with_layout(&doc.pii_header, &doc.body, 10)
+                })
                 .await;
 
             let _ = this.update(cx, |view, cx| {
@@ -1301,15 +1321,20 @@ impl WorkspaceView {
                 }
                 view.is_rendering_pdf = false;
                 match result {
-                    Ok(pages) => {
-                        view.rendered_images = pages
+                    Ok(preview) => {
+                        view.rendered_images = preview
+                            .pages
                             .into_iter()
                             .filter_map(|p| rendered_page_to_image(&p))
                             .collect();
+                        view.rendered_doc_id = Some(doc_id);
+                        view.rendered_page_layout = preview.layout;
+                        view.rendered_layout_revision =
+                            view.rendered_layout_revision.wrapping_add(1);
                         view.preview_error = None;
                     }
                     Err(err) => {
-                        view.rendered_images.clear();
+                        view.clear_rendered_preview();
                         view.preview_error = Some(err.to_string());
                     }
                 }

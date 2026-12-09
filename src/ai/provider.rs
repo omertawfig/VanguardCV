@@ -11,8 +11,8 @@ use crate::ai::chatgpt::ChatGptClient;
 use crate::ai::gemini::GeminiClient;
 use crate::contracts::{
     AiConfig, AiEventSink, AiOrchestrator, AiProposal, AiProviderKind, ChatGptAuthStatus,
-    InlineRewriteRequest, ModelInfo, ScrubbedPayload, SkillRegistry, VariationOutcome,
-    VariationRequest,
+    InlineRewriteRequest, ModelInfo, ScopedAiEditRequest, ScrubbedPayload, SkillRegistry,
+    VariationOutcome, VariationRequest,
 };
 
 /// Composite [`AiOrchestrator`] that keeps both ChatGPT OAuth and Google Gemini
@@ -80,6 +80,26 @@ impl AiOrchestrator for MultiProviderAiClient {
         match self.active_provider() {
             AiProviderKind::ChatGpt => self.chatgpt.rewrite_bullet(request, payload, events).await,
             AiProviderKind::GeminiApi => self.gemini.rewrite_bullet(request, payload, events).await,
+        }
+    }
+
+    async fn edit_cv_with_prompt(
+        &self,
+        request: ScopedAiEditRequest,
+        payload: ScrubbedPayload,
+        events: AiEventSink,
+    ) -> Result<VariationOutcome> {
+        match self.active_provider() {
+            AiProviderKind::ChatGpt => {
+                self.chatgpt
+                    .edit_cv_with_prompt(request, payload, events)
+                    .await
+            }
+            AiProviderKind::GeminiApi => {
+                self.gemini
+                    .edit_cv_with_prompt(request, payload, events)
+                    .await
+            }
         }
     }
 

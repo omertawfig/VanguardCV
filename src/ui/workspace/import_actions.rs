@@ -382,8 +382,7 @@ impl WorkspaceView {
                     .is_some_and(|active_id| removed_ids.contains(&active_id))
                 {
                     self.active_doc_id = None;
-                    self.rendered_images.clear();
-                    self.preview_error = None;
+                    self.clear_rendered_preview();
                     self.snapshots.clear();
                     if matches!(
                         self.current_view,

@@ -45,8 +45,8 @@ use crate::contracts::{
     AiConfig, AiEvent, AiEventSink, AiOrchestrator, AiProposal, AtsScore, CHATGPT_AGENT_NAME_HINT,
     CHATGPT_API_BASE_URL, CHATGPT_AUTH_ISSUER,
     CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, DEFAULT_CHATGPT_MODEL, InlineRewriteRequest,
-    ItemId, ModelInfo, SanitizedCvBody, ScrubbedPayload, SectionKind, SkillRegistry,
-    VariationOutcome, VariationRequest,
+    ItemId, ModelInfo, SanitizedCvBody, ScopedAiEditRequest, ScrubbedPayload, SectionKind,
+    SkillRegistry, VariationOutcome, VariationRequest,
 };
 use crate::credentials::{ChatGptCredentialStore, ChatGptSessionRecord, LocalChatGptStore};
 
@@ -912,6 +912,7 @@ impl AiOrchestrator for ChatGptClient {
                 &payload.body,
                 request.child_cv_id,
                 None,
+                None,
                 &events,
             )
             .await;
@@ -1013,6 +1014,7 @@ impl AiOrchestrator for ChatGptClient {
                 &payload.body,
                 request.cv_id,
                 Some(request.bullet_id),
+                None,
                 &events,
             )
             .await;
@@ -1030,6 +1032,109 @@ impl AiOrchestrator for ChatGptClient {
                     summary: outcome.summary,
                 });
                 Ok(first_proposal)
+            }
+            Err(err) => {
+                let msg = format!("{err:#}");
+                let _ = events.send(AiEvent::RunFailed {
+                    run_id,
+                    message: msg,
+                });
+                Err(err)
+            }
+        }
+    }
+
+    async fn edit_cv_with_prompt(
+        &self,
+        request: ScopedAiEditRequest,
+        payload: ScrubbedPayload,
+        events: AiEventSink,
+    ) -> Result<VariationOutcome> {
+        let run_id = Uuid::new_v4();
+        let _ = events.send(AiEvent::RunStarted { run_id });
+
+        if let Err(err) = self.verify_security_gate(&payload) {
+            let msg = err.to_string();
+            let _ = events.send(AiEvent::RunFailed {
+                run_id,
+                message: msg,
+            });
+            return Err(err);
+        }
+
+        let access_token = match self.ensure_valid_access_token(false).await {
+            Ok(token) => token,
+            Err(err) => {
+                let _ = events.send(AiEvent::RunFailed {
+                    run_id,
+                    message: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        let config = self.config();
+        let model_id = config.model.trim().to_string();
+        if model_id.is_empty() {
+            let err = anyhow!("No ChatGPT model is selected. Pick a model in Settings.");
+            let _ = events.send(AiEvent::RunFailed {
+                run_id,
+                message: err.to_string(),
+            });
+            return Err(err);
+        }
+
+        let (user_prompt, allowed_ids) = match crate::ai::build_scoped_edit_prompt(
+            &request.scope,
+            &request.instruction,
+            &payload.body,
+            &payload.json,
+        ) {
+            Ok(built) => built,
+            Err(err) => {
+                let _ = events.send(AiEvent::RunFailed {
+                    run_id,
+                    message: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        let _ = events.send(AiEvent::Status {
+            message: format!("Applying AI edits via ChatGPT ({model_id})…"),
+        });
+
+        let skill_directives = self.compose_skills(&request.skill_ids);
+        let instructions = format!(
+            "{}\n\nYou are performing a direct user-requested CV editing pass. Follow the user's instruction and scope boundaries strictly, use the provided editing tools, and do not score against a job description.",
+            build_system_prompt(&skill_directives)
+        );
+        let edit_tools: Vec<NamespaceFunctionTool> = get_tool_declarations()
+            .into_iter()
+            .filter(|t| t.name != "score_ats_alignment")
+            .collect();
+        let req_body = ResponsesRequest::new(model_id, instructions, user_prompt, edit_tools);
+
+        let outcome = self
+            .execute_streaming_responses(
+                &config,
+                &access_token,
+                &req_body,
+                &payload.body,
+                request.cv_id,
+                None,
+                allowed_ids.as_ref(),
+                &events,
+            )
+            .await;
+
+        match outcome {
+            Ok(outcome) => {
+                let _ = events.send(AiEvent::RunCompleted {
+                    run_id,
+                    summary: outcome.summary.clone(),
+                });
+                Ok(outcome)
             }
             Err(err) => {
                 let msg = format!("{err:#}");
@@ -1069,6 +1174,7 @@ impl AiOrchestrator for ChatGptClient {
                 &req_body,
                 &empty_body,
                 Uuid::nil(),
+                None,
                 None,
                 &tx,
             )
@@ -1252,6 +1358,7 @@ impl ChatGptClient {
         body: &SanitizedCvBody,
         cv_id: Uuid,
         only_bullet_id: Option<Uuid>,
+        allowed_item_ids: Option<&HashSet<ItemId>>,
         events: &AiEventSink,
     ) -> Result<VariationOutcome> {
         let base_url = resolve_api_base_url(&config.base_url);
@@ -1291,7 +1398,15 @@ impl ChatGptClient {
             bail!("{msg}");
         }
 
-        let outcome = consume_responses_sse(response, body, cv_id, only_bullet_id, events).await;
+        let outcome = consume_responses_sse(
+            response,
+            body,
+            cv_id,
+            only_bullet_id,
+            allowed_item_ids,
+            events,
+        )
+        .await;
         if let Err(ref err) = outcome
             && err
                 .to_string()
@@ -2024,6 +2139,7 @@ async fn consume_responses_sse(
     body: &SanitizedCvBody,
     cv_id: Uuid,
     only_bullet_id: Option<Uuid>,
+    allowed_item_ids: Option<&HashSet<ItemId>>,
     events: &AiEventSink,
 ) -> Result<VariationOutcome> {
     let mut stream = response.bytes_stream().eventsource();
@@ -2075,6 +2191,7 @@ async fn consume_responses_sse(
                         item,
                         body,
                         only_bullet_id,
+                        allowed_item_ids,
                         &mut processed_call_ids,
                         &mut proposals,
                         &mut ats_score,
@@ -2094,6 +2211,7 @@ async fn consume_responses_sse(
                             item,
                             body,
                             only_bullet_id,
+                            allowed_item_ids,
                             &mut processed_call_ids,
                             &mut proposals,
                             &mut ats_score,
@@ -2164,6 +2282,7 @@ fn handle_output_item(
     item: &serde_json::Value,
     body: &SanitizedCvBody,
     only_bullet_id: Option<Uuid>,
+    allowed_item_ids: Option<&HashSet<ItemId>>,
     processed_call_ids: &mut HashSet<String>,
     proposals: &mut Vec<AiProposal>,
     ats_score: &mut Option<AtsScore>,
@@ -2215,14 +2334,8 @@ fn handle_output_item(
 
     match parse_tool_call(name, &args, body) {
         Ok(ToolCallResult::Proposal(proposal)) => {
-            if let Some(target_id) = only_bullet_id {
-                let matches_target = matches!(
-                    proposal,
-                    AiProposal::BulletRewrite { bullet_id, .. } if bullet_id == target_id
-                );
-                if !matches_target {
-                    return;
-                }
+            if !crate::ai::proposal_matches_filter(&proposal, only_bullet_id, allowed_item_ids) {
+                return;
             }
             let _ = events.send(AiEvent::Proposal {
                 proposal: proposal.clone(),

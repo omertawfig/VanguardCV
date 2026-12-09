@@ -121,7 +121,7 @@ pub fn render_import_cv_modal(
                                         BadgeShape::Tag,
                                         theme.accent_soft,
                                         theme.accent_text,
-                                        theme.accent,
+                                        theme.accent_border,
                                     )
                                 })
                                 .when(detected_language == CvLanguage::Arabic, |el| {
@@ -282,7 +282,7 @@ pub fn render_import_cv_modal(
                         .bg(theme.input)
                         .border_1()
                         .border_color(theme.border_soft)
-                        .child(render_icon(IconName::Lock, 13.0, theme.accent))
+                        .child(render_icon(IconName::Lock, 13.0, theme.accent_icon))
                         .child(
                             div()
                                 .flex_1()
@@ -305,7 +305,7 @@ pub fn render_import_cv_modal(
                         .rounded(px(6.0))
                         .bg(theme.accent_soft)
                         .border_1()
-                        .border_color(theme.accent)
+                        .border_color(theme.accent_border)
                         .text_size(px(12.0))
                         .text_color(theme.accent_text)
                         .child(warn)
@@ -497,7 +497,7 @@ fn render_import_line_row(
 
     let (card_bg, card_border, indent_px) = match line.role {
         ImportLineRole::Skip => (theme.surface_soft, theme.border_soft, 0.0),
-        ImportLineRole::Section { .. } => (theme.accent_soft, theme.accent, 0.0),
+        ImportLineRole::Section { .. } => (theme.accent_soft, theme.accent_border, 0.0),
         ImportLineRole::Entry => (theme.input, theme.border, 6.0),
         ImportLineRole::EntrySubheading => (theme.input, theme.border_soft, 12.0),
         ImportLineRole::Point => (theme.surface, theme.border_soft, 16.0),
@@ -686,7 +686,7 @@ fn render_import_line_row(
                     _ => None,
                 },
                 |el, active_kind| {
-                    let accent = theme.accent;
+                    let accent = theme.accent_border;
                     el.child(
                         div()
                             .flex()
@@ -918,10 +918,10 @@ fn render_preview_pane(
                                             .flex_col()
                                             .gap(px(3.0))
                                             .when(!is_rtl, |el| {
-                                                el.pl(px(8.0)).border_l_2().border_color(theme.accent)
+                                                el.pl(px(8.0)).border_l_2().border_color(theme.accent_border)
                                             })
                                             .when(is_rtl, |el| {
-                                                el.pr(px(8.0)).border_r_2().border_color(theme.accent)
+                                                el.pr(px(8.0)).border_r_2().border_color(theme.accent_border)
                                             })
                                             .child(
                                                 div()
@@ -969,7 +969,7 @@ fn render_preview_pane(
                                                     .text_size(px(11.0))
                                                     .line_height(px(16.0))
                                                     .text_color(theme.secondary)
-                                                    .child(div().text_color(theme.accent).child("•"))
+                                                    .child(div().text_color(theme.accent_icon).child("•"))
                                                     .child(
                                                         div()
                                                             .flex_1()
@@ -1026,7 +1026,7 @@ fn render_preview_pane(
                                             .text_size(px(11.0))
                                             .line_height(px(16.0))
                                             .text_color(theme.secondary)
-                                            .child(div().text_color(theme.accent).child("•"))
+                                            .child(div().text_color(theme.accent_icon).child("•"))
                                             .child(
                                                 div()
                                                     .flex_1()

@@ -9,7 +9,7 @@ use crate::ui::components::ui::{
     render_empty_state, render_icon, render_input_box, render_multiline_input_box,
     render_segmented_switch, render_selectable_pill,
 };
-use crate::ui::theme::{RADIUS_MD, Theme};
+use crate::ui::theme::{RADIUS_MD, TEXT_MD, TEXT_SM, Theme};
 use crate::ui::workspace::{ExportFormat, WorkspaceView};
 
 use super::modal_frame;
@@ -90,7 +90,7 @@ pub(super) fn render_new_master_modal(
                 .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
                     IconName::Shield,
                     16.0,
-                    theme.accent,
+                    theme.accent_icon,
                 )))
                 .child(
                     div()
@@ -99,7 +99,7 @@ pub(super) fn render_new_master_modal(
                         .text_size(px(12.0))
                         .line_height(px(17.0))
                         .text_color(theme.secondary)
-                        .child("AI can tailor copies, but it cannot overwrite your master."),
+                        .child("Your master CV stays protected — AI edits require your approval, with automatic recovery snapshots."),
                 ),
         )
         .child(
@@ -207,11 +207,11 @@ pub(super) fn render_new_variation_modal(
                                 })
                                 .border_1()
                                 .border_color(if is_sel {
-                                    theme.accent
+                                    theme.accent_border
                                 } else {
                                     theme.border_control
                                 })
-                                .hover(|s| s.border_color(theme.accent))
+                                .hover(|s| s.border_color(theme.accent_border))
                                 .text_size(px(13.0))
                                 .font_weight(if is_sel {
                                     FontWeight::SEMIBOLD
@@ -230,7 +230,7 @@ pub(super) fn render_new_variation_modal(
                                 .child(render_icon(
                                     IconName::Shield,
                                     12.0,
-                                    if is_sel { theme.accent } else { theme.muted },
+                                    if is_sel { theme.accent_icon } else { theme.muted },
                                 ))
                                 .child(root.title.clone())
                         })),
@@ -467,11 +467,11 @@ pub(super) fn render_new_variation_modal(
                                                 })
                                                 .border_1()
                                                 .border_color(if is_selected {
-                                                    theme.accent
+                                                    theme.accent_border
                                                 } else {
                                                     theme.border_control
                                                 })
-                                                .hover(|s| s.border_color(theme.accent))
+                                                .hover(|s| s.border_color(theme.accent_border))
                                                 .text_size(px(12.0))
                                                 .font_weight(if is_selected {
                                                     FontWeight::SEMIBOLD
@@ -491,7 +491,7 @@ pub(super) fn render_new_variation_modal(
                                                     pill.child(render_icon(
                                                         IconName::Check,
                                                         11.0,
-                                                        theme.accent,
+                                                        theme.accent_icon,
                                                     ))
                                                 })
                                                 .child(model.display_name.clone())
@@ -533,7 +533,7 @@ pub(super) fn render_new_variation_modal(
                                 IconName::Lock
                             },
                             15.0,
-                            theme.accent,
+                            theme.accent_icon,
                         )),
                 )
                 .child(
@@ -866,11 +866,11 @@ pub(super) fn render_export_modal(
             })
             .border_1()
             .border_color(if selected {
-                theme.accent
+                theme.accent_border
             } else {
                 theme.border_control
             })
-            .hover(|s| s.border_color(theme.accent))
+            .hover(|s| s.border_color(theme.accent_border))
             .active(|s| s.opacity(0.9))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_export_format(target);
@@ -897,16 +897,21 @@ pub(super) fn render_export_modal(
                             .child(title),
                     )
                     .when(selected, |el| {
-                        el.child(render_icon(IconName::Check, 13.0, theme.accent))
+                        el.child(render_icon(IconName::Check, 13.0, theme.accent_icon))
                     }),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(TEXT_SM))
                     .line_height(px(16.0))
                     .text_color(theme.secondary)
                     .child(subtitle),
             )
+    };
+
+    let template_name = match doc.body.language {
+        CvLanguage::English => "Classic Serif",
+        CvLanguage::Arabic => "Classic RTL",
     };
 
     let body = div()
@@ -921,7 +926,7 @@ pub(super) fn render_export_modal(
                 .items_center()
                 .gap(px(14.0))
                 .p(px(14.0))
-                .rounded(px(6.0))
+                .rounded(px(RADIUS_MD))
                 .bg(theme.input)
                 .child(
                     div()
@@ -930,9 +935,9 @@ pub(super) fn render_export_modal(
                         .items_center()
                         .justify_center()
                         .size(px(40.0))
-                        .rounded(px(6.0))
+                        .rounded(px(RADIUS_MD))
                         .bg(theme.surface)
-                        .child(render_icon(IconName::File, 22.0, theme.accent)),
+                        .child(render_icon(IconName::File, 22.0, theme.accent_icon)),
                 )
                 .child(
                     div()
@@ -943,16 +948,20 @@ pub(super) fn render_export_modal(
                         .gap(px(2.0))
                         .child(
                             div()
-                                .text_size(px(14.0))
+                                .w_full()
+                                .truncate()
+                                .text_size(px(TEXT_MD))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(theme.text)
                                 .child(doc.title.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .w_full()
+                                .truncate()
+                                .text_size(px(TEXT_SM))
                                 .text_color(theme.secondary)
-                                .child(format!("A4 · Classic serif · {filename}")),
+                                .child(format!("A4 · {template_name} · {filename}")),
                         ),
                 ),
         )
@@ -993,13 +1002,13 @@ pub(super) fn render_export_modal(
         )
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(TEXT_SM))
                 .line_height(px(18.0))
                 .text_color(theme.secondary)
                 .child(if is_pdf {
-                    "Compiles your CV with the embedded Typst engine using the Classic Serif A4 layout."
+                    format!("Compiles your CV with the embedded Typst engine using the {template_name} A4 layout.")
                 } else {
-                    "Generates an editable Word (.docx) document formatted to match the Classic Serif A4 PDF layout."
+                    format!("Generates an editable Word (.docx) document formatted to match the {template_name} A4 PDF layout.")
                 }),
         )
         .child(
@@ -1091,7 +1100,7 @@ pub(super) fn render_promote_modal(
                 .child(div().flex_shrink_0().child(render_icon(
                     IconName::Shield,
                     20.0,
-                    theme.accent,
+                    theme.accent_icon,
                 )))
                 .child(
                     div()

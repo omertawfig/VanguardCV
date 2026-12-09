@@ -159,11 +159,8 @@ impl OutputDev for LayoutOutputDev {
 }
 
 fn extract_layout_text(bytes: &[u8]) -> Result<String> {
-    let doc = match Document::load_mem(bytes) {
-        Ok(d) => d,
-        Err(_) => {
-            return pdf_extract::extract_text_from_mem(bytes).map_err(|e| anyhow!("{e}"));
-        }
+    let Ok(doc) = Document::load_mem(bytes) else {
+        return pdf_extract::extract_text_from_mem(bytes).map_err(|e| anyhow!("{e}"));
     };
 
     let mut dev = LayoutOutputDev::new();

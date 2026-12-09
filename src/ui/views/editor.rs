@@ -4,15 +4,16 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::contracts::{
-    AiProposal, AiProviderKind, BulletItem, CvDocument, CvLanguage, CvSection, ItemId, SectionKind,
-    TimelineEntry,
+    AiEditScope, AiProposal, AiProviderKind, BulletItem, CvDocument, CvLanguage, CvSection, ItemId,
+    SectionKind, TimelineEntry,
 };
 use crate::ui::components::ui::{
-    ButtonVariant, CheckboxTone, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
-    render_checkbox_toned, render_danger_icon_button, render_diff_text, render_empty_state,
-    render_icon, render_icon_button, render_segmented_switch, render_toggle_with_tooltip,
+    BadgeShape, ButtonVariant, CheckboxTone, IconName, SegmentedOption, SegmentedSize, el_id,
+    render_button, render_checkbox_toned, render_danger_icon_button, render_diff_text,
+    render_empty_state, render_icon, render_icon_button, render_pill_badge,
+    render_segmented_switch, render_toggle_with_tooltip, tooltip_view,
 };
-use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_SM, TEXT_XS, Theme};
+use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_MD, TEXT_SM, TEXT_XS, Theme};
 use crate::ui::workspace::{
     DragGhostView, EditorDragKind, EditorDragPayload, UiProposal, WorkspaceView, WorkspaceViewPage,
 };
@@ -53,24 +54,23 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
     let is_child = doc.parent_id.is_some();
     let is_rtl = doc.body.language.is_rtl();
     let proposals = workspace.active_proposals_slice();
-    let ats_detail = workspace.active_ats_score().cloned();
+    let ats_detail = workspace.active_ats_score();
     let stored_ats = doc.job_context.as_ref().and_then(|j| j.ats_match_score);
     let ai_running = workspace.ai_state.is_running;
     let ai_for_this_doc = workspace.ai_state.target_doc_id == Some(doc.id);
     let ai_error = if ai_for_this_doc {
-        workspace.ai_state.error.clone()
+        workspace.ai_state.error.as_deref()
     } else {
         None
     };
-    let ai_step = workspace.ai_state.step.clone();
-    let ai_stream = workspace.ai_state.streamed_text.clone();
-    let ai_summary = workspace.active_ai_summary().map(str::to_string);
+    let ai_step = workspace.ai_state.step.as_str();
+    let ai_stream = workspace.ai_state.streamed_text.as_str();
+    let ai_summary = workspace.active_ai_summary();
 
     // Proposals that target visibility toggles (rendered directly inside the review section)
-    let visibility_proposals: Vec<UiProposal> = proposals
+    let visibility_proposals: Vec<&UiProposal> = proposals
         .iter()
         .filter(|p| matches!(p.proposal, AiProposal::ToggleVisibility { .. }))
-        .cloned()
         .collect();
 
     let pad_x = workspace.editor_padding_x();
@@ -120,7 +120,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                     },
                                     13.0,
                                     if is_child {
-                                        theme.accent
+                                        theme.accent_icon
                                     } else {
                                         theme.secondary
                                     },
@@ -133,16 +133,13 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .child("·")
                                 .child(format!("{} sections", doc.body.sections.len()))
                                 .when(!is_child, |el| {
-                                    el.child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.0))
-                                            .rounded(px(4.0))
-                                            .bg(theme.accent_soft)
-                                            .text_color(theme.accent_text)
-                                            .text_size(px(11.0))
-                                            .child("AI-protected"),
-                                    )
+                                    el.child(render_pill_badge(
+                                        "Snapshot-safe",
+                                        BadgeShape::Tag,
+                                        theme.accent_soft,
+                                        theme.accent_text,
+                                        theme.accent_border,
+                                    ))
                                 })
                                 .child(
                                     div().ml(px(4.0)).child(render_segmented_switch(
@@ -209,7 +206,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                         parent.map(|p| p.title.as_str()).unwrap_or("Master CV")
                                     )
                                 } else {
-                                    "Your complete career record. A protected starting point for every opportunity."
+                                    "Your complete career record. Review AI edits with automatic snapshots, or branch a variation."
                                         .to_string()
                                 }),
                         ),
@@ -217,11 +214,28 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 // Top-right action buttons
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .max_w_full()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .flex_wrap()
                         .gap(px(8.0))
+                        .child(render_button(
+                            "edit-cv-ai-btn",
+                            if ai_running {
+                                "Working…"
+                            } else {
+                                "Edit with AI"
+                            },
+                            Some(IconName::Sparkles),
+                            ButtonVariant::Secondary,
+                            ai_running,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_ai_prompt_dialog(AiEditScope::WholeCv, cx);
+                                cx.notify();
+                            }),
+                        ))
                         .when(is_child, |el| {
                             el.child(render_button(
                                 "run-ai-tailor-btn",
@@ -316,7 +330,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .size(px(38.0))
                                 .rounded(px(RADIUS_MD))
                                 .bg(theme.input)
-                                .child(render_icon(IconName::Lock, 18.0, theme.accent)),
+                                .child(render_icon(IconName::Lock, 18.0, theme.accent_icon)),
                         )
                         .child(
                             div()
@@ -403,7 +417,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     .border_color(if ai_error.is_some() {
                         theme.del_text
                     } else {
-                        theme.accent
+                        theme.accent_border
                     })
                     .child(
                         div()
@@ -429,14 +443,13 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                             if ai_error.is_some() {
                                                 theme.del_text
                                             } else {
-                                                theme.accent
+                                                theme.accent_icon
                                             },
                                         )),
                                     )
                                     .child({
-                                        let is_limit = ai_error
-                                            .as_deref()
-                                            .is_some_and(crate::ai::is_ai_limit_error);
+                                        let is_limit =
+                                            ai_error.is_some_and(crate::ai::is_ai_limit_error);
                                         div()
                                             .flex_1()
                                             .min_w_0()
@@ -456,10 +469,10 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                                     })
                                                     .child(if is_limit {
                                                         "API limit reached".to_string()
-                                                    } else if let Some(err) = ai_error.as_ref() {
+                                                    } else if let Some(err) = ai_error {
                                                         format!("AI run failed: {err}")
                                                     } else {
-                                                        ai_step.clone()
+                                                        ai_step.to_string()
                                                     }),
                                             )
                                             .when(is_limit, |el| {
@@ -472,17 +485,16 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                                         .text_color(theme.text)
                                                         .child(
                                                             ai_error
-                                                                .clone()
-                                                                .unwrap_or_default(),
+                                                                .unwrap_or_default()
+                                                                .to_string(),
                                                         ),
                                                 )
                                             })
                                     }),
                             )
                             .when(!ai_running, |hdr| {
-                                let is_limit = ai_error
-                                    .as_deref()
-                                    .is_some_and(crate::ai::is_ai_limit_error);
+                                let is_limit =
+                                    ai_error.is_some_and(crate::ai::is_ai_limit_error);
                                 let is_usage_limit = workspace.active_provider
                                     == AiProviderKind::ChatGpt
                                     && is_limit;
@@ -595,7 +607,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
-                                    .child(div().flex_shrink_0().child(render_icon(IconName::Search, 16.0, theme.accent)))
+                                    .child(div().flex_shrink_0().child(render_icon(IconName::Search, 16.0, theme.accent_icon)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -682,9 +694,9 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     }),
             )
         })
-        // AI Tailoring Reasoning Card (end-of-run explanation for the user)
+        // AI Reasoning Summary Card (end-of-run explanation for the user)
         .when_some(
-            if is_child && !ai_running {
+            if !ai_running {
                 ai_summary
             } else {
                 None
@@ -721,7 +733,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                             div().flex_shrink_0().child(render_icon(
                                                 IconName::Sparkles,
                                                 16.0,
-                                                theme.accent,
+                                                theme.accent_icon,
                                             )),
                                         )
                                         .child(
@@ -731,7 +743,11 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                                 .text_size(px(14.0))
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(theme.text)
-                                                .child("AI tailoring reasoning"),
+                                                .child(if is_child {
+                                                    "AI tailoring reasoning"
+                                                } else {
+                                                    "AI edit summary"
+                                                }),
                                         ),
                                 )
                                 .child(div().flex_shrink_0().child(render_icon_button(
@@ -796,7 +812,11 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .text_size(px(11.0))
                                 .line_height(px(16.0))
                                 .text_color(theme.muted)
-                                .child("Removed items are hidden from this variation's PDF and stay safely preserved in your Master CV."),
+                                .child(if is_child {
+                                    "Removed items are hidden from this variation's PDF and stay safely preserved in your Master CV."
+                                } else {
+                                    "Every proposal requires your explicit approval. Restore any previous version anytime in Settings."
+                                }),
                         ),
                 )
             },
@@ -815,7 +835,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     .rounded(px(RADIUS_LG))
                     .bg(theme.accent_soft)
                     .border_1()
-                    .border_color(theme.accent)
+                    .border_color(theme.accent_border)
                     .child(
                         div()
                             .flex_1()
@@ -823,7 +843,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                             .flex()
                             .items_center()
                             .gap(px(12.0))
-                            .child(div().flex_shrink_0().child(render_icon(IconName::Sparkles, 20.0, theme.accent)))
+                            .child(div().flex_shrink_0().child(render_icon(IconName::Sparkles, 20.0, theme.accent_icon)))
                             .child(
                                 div()
                                     .flex_1()
@@ -886,7 +906,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
             );
 
             // Render any ToggleVisibility proposals directly beneath the review banner
-            for prop in &visibility_proposals {
+            for &prop in &visibility_proposals {
                 let label = match prop.proposal {
                     AiProposal::ToggleVisibility { enabled: false, .. } => {
                         "RECOMMENDED REMOVAL · HIDE FROM PDF"
@@ -1027,10 +1047,20 @@ fn render_proposal_card(
         prop.proposal,
         AiProposal::ToggleVisibility { enabled: true, .. }
     );
-    let accent_color = if has_warning || is_removal {
+    let border_accent = if has_warning || is_removal {
         theme.del_text
     } else {
-        theme.accent
+        theme.accent_border
+    };
+    let text_accent = if has_warning || is_removal {
+        theme.del_text
+    } else {
+        theme.accent_text
+    };
+    let icon_accent = if has_warning || is_removal {
+        theme.del_text
+    } else {
+        theme.accent_icon
     };
     let revert_label = if is_removal {
         "Keep in CV"
@@ -1065,7 +1095,7 @@ fn render_proposal_card(
         .rounded(px(RADIUS_MD))
         .bg(theme.surface)
         .border_1()
-        .border_color(accent_color)
+        .border_color(border_accent)
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1088,7 +1118,7 @@ fn render_proposal_card(
                         .gap(px(6.0))
                         .text_size(px(11.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(accent_color)
+                        .text_color(text_accent)
                         .child(div().flex_shrink_0().child(render_icon(
                             if has_warning {
                                 IconName::Shield
@@ -1098,7 +1128,7 @@ fn render_proposal_card(
                                 IconName::Sparkles
                             },
                             12.0,
-                            accent_color,
+                            icon_accent,
                         )))
                         .child(badge_label.to_string())
                         .when(prop.is_edited && !is_editing, |el| {
@@ -1247,7 +1277,7 @@ fn render_proposal_card(
                                     .rounded(px(RADIUS_MD))
                                     .bg(theme.input)
                                     .border_1()
-                                    .border_color(theme.accent)
+                                    .border_color(theme.focus_ring)
                                     .overflow_hidden()
                                     .child(workspace.proposal_edit_input.clone()),
                             ),
@@ -1530,14 +1560,15 @@ pub fn render_drag_handle(
         .id(el_id(id))
         .flex_shrink_0()
         .cursor_grab()
-        .w(px(18.0))
-        .h(px(20.0))
+        .w(px(22.0))
+        .h(px(24.0))
         .rounded(px(RADIUS_SM))
         .flex()
         .items_center()
         .justify_center()
         .hover(|s| s.bg(theme.hover))
         .active(|s| s.cursor_grabbing())
+        .tooltip(|_window, cx| tooltip_view("Drag to reorder", cx))
         .on_drag(payload, move |drag, _offset, window, cx| {
             cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
             let kind = drag_kind.clone();
@@ -1729,7 +1760,7 @@ fn render_section_card(
                             .child(
                                 div()
                                     .when(is_rtl, |el| el.text_right())
-                                    .text_size(px(15.0))
+                                    .text_size(px(TEXT_MD))
                                     .line_height(px(20.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(if sec.enabled { theme.text } else { theme.muted })
@@ -1760,6 +1791,25 @@ fn render_section_card(
                     .when(is_rtl, |el| el.flex_row_reverse())
                     .items_center()
                     .gap(px(6.0))
+                    .child({
+                        let sec_id_ai = sec.id;
+                        render_icon_button(
+                            format!("sec-ai-{}", sec.id),
+                            IconName::Sparkles,
+                            "Improve section with AI",
+                            workspace.ai_state.is_running,
+                            theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_ai_prompt_dialog(
+                                    AiEditScope::Section {
+                                        section_id: sec_id_ai,
+                                    },
+                                    cx,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                    })
                     .child(render_icon_button(
                         format!("sec-rename-{}", sec.id),
                         IconName::Edit,
@@ -2420,6 +2470,27 @@ fn render_timeline_entry(
                 ))
             })
             .child({
+                let sec_id_ai = sec.id;
+                let entry_id_ai = entry.id;
+                render_icon_button(
+                    format!("ai-entry-{}", entry.id),
+                    IconName::Sparkles,
+                    "Improve role with AI",
+                    workspace.ai_state.is_running,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_ai_prompt_dialog(
+                            AiEditScope::Entry {
+                                section_id: sec_id_ai,
+                                entry_id: entry_id_ai,
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    }),
+                )
+            })
+            .child({
                 let sec_id_edit = sec.id;
                 render_icon_button(
                     format!("edit-entry-{}", entry.id),
@@ -2887,7 +2958,7 @@ fn render_bullet_row(
                             }),
                         ))
                     })
-                    .when(is_child && proposal.is_none(), |el| {
+                    .when(proposal.is_none(), |el| {
                         let sec_id_s = sec.id;
                         let bullet_id_s = item.id;
                         el.child(render_icon_button(

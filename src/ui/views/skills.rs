@@ -164,7 +164,7 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                 .border_color(if ai_configured {
                     theme.border
                 } else {
-                    theme.accent
+                    theme.accent_border
                 })
                 .overflow_hidden()
                 .child(
@@ -184,7 +184,7 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                     if ai_configured {
                                         theme.add_text
                                     } else {
-                                        theme.accent
+                                        theme.accent_icon
                                     },
                                 )),
                         )
@@ -357,7 +357,7 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                         .size(px(40.0))
                                         .rounded(px(6.0))
                                         .bg(theme.input)
-                                        .child(render_icon(icon, 20.0, theme.accent)),
+                                        .child(render_icon(icon, 20.0, theme.accent_icon)),
                                 )
                                 .child(
                                     div()
@@ -497,7 +497,7 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     div()
                         .flex_shrink_0()
                         .pt(px(2.0))
-                        .child(render_icon(IconName::Shield, 16.0, theme.accent)),
+                        .child(render_icon(IconName::Shield, 16.0, theme.accent_icon)),
                 )
                 .child(
                     div()

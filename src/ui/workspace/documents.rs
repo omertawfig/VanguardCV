@@ -65,8 +65,7 @@ impl WorkspaceView {
             && !self.documents.iter().any(|d| d.id == active_id)
         {
             self.active_doc_id = None;
-            self.rendered_images.clear();
-            self.preview_error = None;
+            self.clear_rendered_preview();
         }
         self.refresh_snapshots();
         if self.active_doc_id.is_some() {
@@ -382,7 +381,7 @@ impl WorkspaceView {
             if self.current_view == WorkspaceViewPage::Privacy {
                 self.flush_pending_now();
                 self.trigger_pdf_preview_render(cx);
-            } else if self.rendered_images.is_empty() {
+            } else if self.rendered_images.is_empty() || self.rendered_doc_id != self.active_doc_id {
                 self.trigger_pdf_preview_render(cx);
             }
         } else if page == WorkspaceViewPage::Settings {
@@ -472,6 +471,7 @@ impl WorkspaceView {
         self.new_master_language = CvLanguage::English;
         self.master_title_input.update(cx, |input, cx| {
             input.set_rtl(false);
+            input.set_placeholder(placeholders::master_title(false));
             input.set_value("");
             cx.notify();
         });
@@ -480,8 +480,10 @@ impl WorkspaceView {
 
     pub fn set_new_master_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
         self.new_master_language = language;
+        let is_rtl = language.is_rtl();
         self.master_title_input.update(cx, |input, cx| {
-            input.set_rtl(language.is_rtl());
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::master_title(is_rtl));
             cx.notify();
         });
     }

@@ -774,7 +774,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                         .flex()
                                         .items_center()
                                         .gap(px(10.0))
-                                        .child(render_icon(IconName::Shield, 18.0, theme.accent))
+                                        .child(render_icon(IconName::Shield, 18.0, theme.accent_icon))
                                         .child(
                                             div()
                                                 .text_size(px(14.0))
@@ -930,7 +930,7 @@ fn render_privacy_no_document_state(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(render_icon(IconName::Shield, 18.0, theme.accent))
+                        .child(render_icon(IconName::Shield, 18.0, theme.accent_icon))
                         .child(
                             div()
                                 .text_size(px(16.0))
@@ -987,7 +987,7 @@ fn render_privacy_no_document_state(
                                                     IconName::Shield
                                                 },
                                                 14.0,
-                                                theme.accent,
+                                                theme.accent_icon,
                                             ))
                                             .child(
                                                 div()

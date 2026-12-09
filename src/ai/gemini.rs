@@ -31,8 +31,8 @@ use crate::ai::chatgpt::{
 };
 use crate::contracts::{
     AiConfig, AiEvent, AiEventSink, AiOrchestrator, AiProposal, AtsScore, DEFAULT_GEMINI_MODEL,
-    GEMINI_API_BASE_URL, InlineRewriteRequest, ModelInfo, ScrubbedPayload, SkillRegistry,
-    VariationOutcome, VariationRequest,
+    GEMINI_API_BASE_URL, InlineRewriteRequest, ItemId, ModelInfo, ScopedAiEditRequest,
+    ScrubbedPayload, SkillRegistry, VariationOutcome, VariationRequest,
 };
 
 /// Official Google Gemini REST API client.
@@ -119,6 +119,7 @@ impl GeminiClient {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_generate_content(
         &self,
         system_prompt: String,
@@ -127,6 +128,7 @@ impl GeminiClient {
         events: &AiEventSink,
         allow_ats: bool,
         only_bullet_id: Option<Uuid>,
+        allowed_item_ids: Option<&HashSet<ItemId>>,
     ) -> Result<(Vec<AiProposal>, Option<AtsScore>, String)> {
         let cfg = self.config();
         let api_key = Self::require_api_key(&cfg)?;
@@ -137,7 +139,15 @@ impl GeminiClient {
 
         let function_declarations: Vec<serde_json::Value> = get_tool_declarations()
             .into_iter()
-            .filter(|tool| only_bullet_id.is_none() || tool.name == "propose_bullet_rewrite")
+            .filter(|tool| {
+                if only_bullet_id.is_some() {
+                    tool.name == "propose_bullet_rewrite"
+                } else if !allow_ats {
+                    tool.name != "score_ats_alignment"
+                } else {
+                    true
+                }
+            })
             .map(|tool| {
                 serde_json::json!({
                     "name": tool.name,
@@ -245,6 +255,7 @@ impl GeminiClient {
                 events,
                 allow_ats,
                 only_bullet_id,
+                allowed_item_ids,
                 &mut proposals,
                 &mut ats_score,
                 &mut summary_text,
@@ -285,6 +296,7 @@ fn process_gemini_chunk(
     events: &AiEventSink,
     allow_ats: bool,
     only_bullet_id: Option<Uuid>,
+    allowed_item_ids: Option<&HashSet<ItemId>>,
     proposals: &mut Vec<AiProposal>,
     ats_score: &mut Option<AtsScore>,
     summary_text: &mut String,
@@ -340,14 +352,12 @@ fn process_gemini_chunk(
                 });
                 match parse_tool_call(&fc.name, &args, &payload.body) {
                     Ok(ToolCallResult::Proposal(prop)) => {
-                        if let Some(target_id) = only_bullet_id {
-                            let matches_target = matches!(
-                                prop,
-                                AiProposal::BulletRewrite { bullet_id, .. } if bullet_id == target_id
-                            );
-                            if !matches_target {
-                                continue;
-                            }
+                        if !crate::ai::proposal_matches_filter(
+                            &prop,
+                            only_bullet_id,
+                            allowed_item_ids,
+                        ) {
+                            continue;
                         }
                         let _ = events.send(AiEvent::Proposal {
                             proposal: prop.clone(),
@@ -441,7 +451,15 @@ impl AiOrchestrator for GeminiClient {
         );
 
         let (proposals, ats_score, summary_text) = match self
-            .stream_generate_content(system_prompt, user_prompt, &payload, &events, true, None)
+            .stream_generate_content(
+                system_prompt,
+                user_prompt,
+                &payload,
+                &events,
+                true,
+                None,
+                None,
+            )
             .await
         {
             Ok(res) => res,
@@ -527,6 +545,7 @@ impl AiOrchestrator for GeminiClient {
                 &events,
                 false,
                 Some(request.bullet_id),
+                None,
             )
             .await
         {
@@ -555,6 +574,95 @@ impl AiOrchestrator for GeminiClient {
         let _ = events.send(AiEvent::RunCompleted { run_id, summary });
 
         Ok(matching)
+    }
+
+    async fn edit_cv_with_prompt(
+        &self,
+        request: ScopedAiEditRequest,
+        payload: ScrubbedPayload,
+        events: AiEventSink,
+    ) -> Result<VariationOutcome> {
+        let run_id = Uuid::new_v4();
+        let _ = events.send(AiEvent::RunStarted { run_id });
+
+        if let Err(err) = Self::verify_payload_token(&payload) {
+            let _ = events.send(AiEvent::RunFailed {
+                run_id,
+                message: err.to_string(),
+            });
+            return Err(err);
+        }
+
+        let (user_prompt, allowed_ids) = match crate::ai::build_scoped_edit_prompt(
+            &request.scope,
+            &request.instruction,
+            &payload.body,
+            &payload.json,
+        ) {
+            Ok(built) => built,
+            Err(err) => {
+                let _ = events.send(AiEvent::RunFailed {
+                    run_id,
+                    message: err.to_string(),
+                });
+                return Err(err);
+            }
+        };
+
+        let _ = events.send(AiEvent::Status {
+            message: format!(
+                "Applying AI edits via Gemini ({})…",
+                Self::resolved_model(&self.config())
+            ),
+        });
+
+        let skill_directives = self.compose_skills(&request.skill_ids);
+        let system_prompt = format!(
+            "{}\n\nYou are performing a direct user-requested CV editing pass. Follow the user's instruction and scope boundaries strictly, use the provided editing tools, and do not score against a job description.",
+            build_gemini_system_prompt(&skill_directives)
+        );
+
+        let (proposals, ats_score, summary_text) = match self
+            .stream_generate_content(
+                system_prompt,
+                user_prompt,
+                &payload,
+                &events,
+                false,
+                None,
+                allowed_ids.as_ref(),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = events.send(AiEvent::RunFailed {
+                    run_id,
+                    message: format!("{err:#}"),
+                });
+                return Err(err);
+            }
+        };
+
+        let summary = synthesize_tailoring_summary(
+            &summary_text,
+            &proposals,
+            ats_score.as_ref(),
+            &payload.body,
+            "Gemini",
+        );
+
+        let _ = events.send(AiEvent::RunCompleted {
+            run_id,
+            summary: summary.clone(),
+        });
+
+        Ok(VariationOutcome {
+            child_cv_id: request.cv_id,
+            proposals,
+            ats_score,
+            summary,
+        })
     }
 
     async fn complete_structured_prompt(

@@ -668,7 +668,7 @@ impl DocxBuilder {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct ParagraphOpts<'a> {
     style: Option<&'a str>,
     align_center: bool,

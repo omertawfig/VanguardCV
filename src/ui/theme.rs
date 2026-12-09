@@ -6,6 +6,7 @@ use gpui::*;
 pub const TEXT_XS: f32 = 11.0;
 pub const TEXT_SM: f32 = 12.0;
 pub const TEXT_BASE: f32 = 13.0;
+pub const TEXT_MD: f32 = 14.0;
 pub const TEXT_LG: f32 = 16.0;
 
 // Shared corner-radius scale
@@ -90,8 +91,10 @@ pub struct Theme {
     pub accent: Rgba,
     pub accent_hover: Rgba,
     pub accent_soft: Rgba,
-    /// Semantic >= 3:1 accent border for active drag slots and inline AI proposals.
+    /// Semantic >= 3:1 accent border for active drag slots, selected cards, and inline AI proposals.
     pub accent_border: Rgba,
+    /// Semantic >= 3:1 accent icon foreground for icons rendered on `surface`, `input`, and `accent_soft`.
+    pub accent_icon: Rgba,
     pub accent_text: Rgba,
     /// Foreground color used directly on solid `accent` fills.
     pub on_accent: Rgba,
@@ -165,7 +168,8 @@ impl Theme {
             accent: rgb(0x840010),
             accent_hover: rgb(0xa80016),
             accent_soft: rgb(0x2a1215),
-            accent_border: rgb(0xc43b4d),
+            accent_border: rgb(0xd44658),
+            accent_icon: rgb(0xe44b5a),
             accent_text: rgb(0xe4a0aa),
             on_accent: rgb(0xffffff),
             add_bg: rgb(0x132e1e),
@@ -191,14 +195,14 @@ impl Theme {
             paper_slot_hover_bg: rgba(0x8400100d),
             paper_slot_hover_border: rgba(0x84001036),
             paper_slot_active_bg: rgba(0xfff8f9ff),
-            paper_placeholder_ink: rgba(0x8b8b94ff),
+            paper_placeholder_ink: rgba(0x6e6e78ff),
             paper_selection_bg: rgba(0xa3001429),
             paper_action_bg: rgba(0xf4f4f6ff),
             paper_action_hover_bg: rgba(0xe9e9eeff),
             paper_action_active_bg: rgba(0xdcdce6ff),
             paper_action_border: rgba(0xd8d8dfff),
             paper_action_text: rgba(0x4b4b54ff),
-            paper_delete_icon: rgba(0x9d9da8ff),
+            paper_delete_icon: rgba(0x70707cff),
             paper_delete_hover_bg: rgba(0xffefefff),
             paper_delete_active_bg: rgba(0xfadcdfff),
             paper_empty_bg: rgba(0xfafafcff),
@@ -233,6 +237,7 @@ impl Theme {
             accent_hover: rgb(0xa30014),
             accent_soft: rgb(0xfdecee),
             accent_border: rgb(0xb32437),
+            accent_icon: rgb(0x840010),
             accent_text: rgb(0x9c2539),
             on_accent: rgb(0xffffff),
             add_bg: rgb(0xe6f6eb),
@@ -258,14 +263,14 @@ impl Theme {
             paper_slot_hover_bg: rgba(0x8400100d),
             paper_slot_hover_border: rgba(0x84001036),
             paper_slot_active_bg: rgba(0xfff8f9ff),
-            paper_placeholder_ink: rgba(0x8b8b94ff),
+            paper_placeholder_ink: rgba(0x6e6e78ff),
             paper_selection_bg: rgba(0xa3001429),
             paper_action_bg: rgba(0xf4f4f6ff),
             paper_action_hover_bg: rgba(0xe9e9eeff),
             paper_action_active_bg: rgba(0xdcdce6ff),
             paper_action_border: rgba(0xd8d8dfff),
             paper_action_text: rgba(0x4b4b54ff),
-            paper_delete_icon: rgba(0x9d9da8ff),
+            paper_delete_icon: rgba(0x70707cff),
             paper_delete_hover_bg: rgba(0xffefefff),
             paper_delete_active_bg: rgba(0xfadcdfff),
             paper_empty_bg: rgba(0xfafafcff),
@@ -314,6 +319,14 @@ mod tests {
                 rgba(0xfff8f9ff),
                 "{name}: active inline paper slot background must stay light print tint"
             );
+            assert!(
+                contrast_ratio(t.paper_placeholder_ink, t.paper_bg) >= 4.5,
+                "{name}: paper_placeholder_ink must achieve >= 4.5:1 WCAG AA on white paper"
+            );
+            assert!(
+                contrast_ratio(t.paper_delete_icon, t.paper_bg) >= 3.5,
+                "{name}: paper_delete_icon must achieve >= 3.5:1 on white paper"
+            );
         }
     }
 
@@ -347,8 +360,16 @@ mod tests {
             );
             assert!(
                 contrast_ratio(t.accent_border, t.accent_soft) >= 3.0
-                    && contrast_ratio(t.accent_border, t.surface) >= 3.0,
+                    && contrast_ratio(t.accent_border, t.surface) >= 3.0
+                    && contrast_ratio(t.accent_border, t.input) >= 3.0,
                 "{name}: accent_border must achieve >= 3:1 control contrast"
+            );
+            assert!(
+                contrast_ratio(t.accent_icon, t.surface) >= 3.0
+                    && contrast_ratio(t.accent_icon, t.surface_elevated) >= 3.0
+                    && contrast_ratio(t.accent_icon, t.input) >= 3.0
+                    && contrast_ratio(t.accent_icon, t.accent_soft) >= 3.0,
+                "{name}: accent_icon must achieve >= 3:1 WCAG 1.4.11 contrast on UI surfaces"
             );
             assert!(
                 contrast_ratio(t.checkbox_quiet_border, t.entry_tray) >= 3.0

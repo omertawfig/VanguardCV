@@ -205,7 +205,7 @@ pub(crate) fn detect_visually_reversed_arabic_document(raw_text: &str) -> bool {
         if chars[0] == 'ة' {
             reversed_score += 5;
         }
-        if *chars.last().unwrap() == 'ة' {
+        if chars.last() == Some(&'ة') {
             logical_score += 3;
         }
 

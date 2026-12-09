@@ -51,7 +51,7 @@ impl WorkspaceView {
             return;
         }
         let source = CvSearchSource::Single(def_id);
-        self.job_source = Some(source.clone());
+        self.job_source = Some(source);
         self.job_filters.posted_within_days = Some(1);
         self.job_filters.page = 1;
 
@@ -73,10 +73,10 @@ impl WorkspaceView {
     /// Resolves the active CV source for Job Discovery, prioritizing explicit
     /// selection, then Default CV, then active document, then first Master CV.
     pub fn resolved_job_source(&self) -> Option<CvSearchSource> {
-        if let Some(ref src) = self.job_source {
+        if let Some(src) = self.job_source {
             match src {
-                CvSearchSource::Single(id) if self.documents.iter().any(|d| d.id == *id) => {
-                    return Some(src.clone());
+                CvSearchSource::Single(id) if self.documents.iter().any(|d| d.id == id) => {
+                    return Some(src);
                 }
                 CvSearchSource::AllCvs if !self.documents.is_empty() => {
                     return Some(CvSearchSource::AllCvs);
@@ -147,7 +147,7 @@ impl WorkspaceView {
             return;
         };
         if self.job_source.as_ref() != Some(&source) {
-            self.job_source = Some(source.clone());
+            self.job_source = Some(source);
         }
         let docs = self.resolved_job_source_docs(&source);
         let doc_refs: Vec<&CvDocument> = docs.iter().collect();
@@ -173,7 +173,7 @@ impl WorkspaceView {
     }
 
     pub fn select_job_cv_source(&mut self, source: CvSearchSource, cx: &mut Context<Self>) {
-        self.job_source = Some(source.clone());
+        self.job_source = Some(source);
         self.job_error = None;
         self.job_filters.page = 1;
         let docs = self.resolved_job_source_docs(&source);
@@ -215,7 +215,7 @@ impl WorkspaceView {
             }
             return;
         };
-        self.job_source = Some(source.clone());
+        self.job_source = Some(source);
         self.job_filters.page = 1;
         let docs = self.resolved_job_source_docs(&source);
         if docs.is_empty() {
@@ -271,7 +271,7 @@ impl WorkspaceView {
 
         let ai = self.services.ai.clone();
         let scrubber = self.services.privacy.clone();
-        let source_for_task = source.clone();
+        let source_for_task = source;
         let hash_for_task = content_hash.clone();
 
         cx.spawn(async move |this, cx| {
@@ -419,10 +419,12 @@ impl WorkspaceView {
         }
         self.job_filters.country = normalized.clone();
         self.job_filters.page = 1;
-        let _ = self.services.repository.save_setting(
+        if let Err(err) = self.services.repository.save_setting(
             settings_keys::JOB_COUNTRY,
             normalized.as_deref().unwrap_or(""),
-        );
+        ) {
+            tracing::warn!("Failed to persist job country filter: {err}");
+        }
         if self.job_profiles.iter().any(|p| p.enabled)
             || !self.job_filters.manual_query.trim().is_empty()
         {
@@ -638,7 +640,7 @@ impl WorkspaceView {
     /// One-click closed-loop handoff: branches a new variation from the chosen
     /// Master CV pre-populated with the job's company, role, full Markdown JD,
     /// and employer URL, opens the Editor, and starts AI tailoring automatically.
-    pub fn tailor_cv_for_job(&mut self, job: JobListing, cx: &mut Context<Self>) {
+    pub fn tailor_cv_for_job(&mut self, job: &JobListing, cx: &mut Context<Self>) {
         if self.ai_state.is_running {
             self.notify("Wait for the current AI tailoring run to finish before starting another.");
             return;
@@ -767,8 +769,7 @@ impl WorkspaceView {
         self.ai_summaries.clear();
         self.snapshots.clear();
         self.ai_state = AiAgentState::default();
-        self.rendered_images.clear();
-        self.preview_error = None;
+        self.clear_rendered_preview();
         self.is_rendering_pdf = false;
         self.is_exporting = false;
         self.editing_proposal_id = None;

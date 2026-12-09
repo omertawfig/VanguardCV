@@ -75,12 +75,6 @@ impl CvLanguage {
         }
     }
 
-    pub fn short_badge(self) -> &'static str {
-        match self {
-            Self::English => "EN",
-            Self::Arabic => "عربي",
-        }
-    }
 
     /// Localized current-role suffix rendered in timeline date ranges.
     pub fn currently_label(self) -> &'static str {
@@ -1088,6 +1082,32 @@ pub struct RenderedPage {
     pub rgba: Vec<u8>,
 }
 
+/// Identifies an atomic CV flow item inside a compiled Typst PDF layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PdfFlowItemKey {
+    SectionHeader(ItemId),
+    SummaryBody(ItemId),
+    EntryHeader(ItemId),
+    Bullet(ItemId),
+    SkillCategory(ItemId),
+}
+
+/// Exact 0-based PDF page assignment for every rendered CV item, extracted
+/// directly from Typst's paged layout introspector.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PdfPageLayout {
+    pub page_count: usize,
+    pub item_pages: std::collections::HashMap<PdfFlowItemKey, usize>,
+}
+
+/// Combined rasterized preview pages and exact per-item page layout from a
+/// single Typst compilation pass.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedPreview {
+    pub pages: Vec<RenderedPage>,
+    pub layout: Option<PdfPageLayout>,
+}
+
 /// Embedded Typst compiler contract.
 pub trait PdfCompiler: Send + Sync {
     /// Compiles the PII header + sanitized body into PDF bytes.
@@ -1100,6 +1120,21 @@ pub trait PdfCompiler: Send + Sync {
         body: &SanitizedCvBody,
         max_pages: usize,
     ) -> Result<Vec<RenderedPage>>;
+
+    /// Compiles once to produce both rasterized preview pages and exact
+    /// per-item PDF page assignments for 1-to-1 interactive editor pagination.
+    fn render_preview_with_layout(
+        &self,
+        pii: &PiiContactHeader,
+        body: &SanitizedCvBody,
+        max_pages: usize,
+    ) -> Result<RenderedPreview> {
+        let pages = self.render_preview_pages(pii, body, max_pages)?;
+        Ok(RenderedPreview {
+            pages,
+            layout: None,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,6 +1443,30 @@ pub struct InlineRewriteRequest {
     pub skill_ids: Vec<String>,
 }
 
+/// Target scope for prompt-driven AI editing across the whole CV, a single section,
+/// or a single timeline entry (role / qualification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiEditScope {
+    WholeCv,
+    Section {
+        section_id: ItemId,
+    },
+    Entry {
+        section_id: ItemId,
+        entry_id: ItemId,
+    },
+}
+
+/// Request for prompt-driven AI editing (whole CV, section, or timeline entry).
+#[derive(Debug, Clone)]
+pub struct ScopedAiEditRequest {
+    pub cv_id: DocumentId,
+    pub scope: AiEditScope,
+    /// User directive, e.g. "Compress to 1 page" or "Tighten impact and metrics".
+    pub instruction: String,
+    pub skill_ids: Vec<String>,
+}
+
 /// A deterministic, reviewable change proposed by the AI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -1510,6 +1569,15 @@ pub trait AiOrchestrator: Send + Sync {
         payload: ScrubbedPayload,
         events: AiEventSink,
     ) -> Result<Option<AiProposal>>;
+
+    /// Runs a prompt-driven AI editing pass scoped to the whole CV, a single section,
+    /// or a single timeline entry, emitting reviewable [`AiProposal`]s.
+    async fn edit_cv_with_prompt(
+        &self,
+        request: ScopedAiEditRequest,
+        payload: ScrubbedPayload,
+        events: AiEventSink,
+    ) -> Result<VariationOutcome>;
 
     /// Runs a lightweight, non-CV-mutating structured completion (e.g., PII-stripped
     /// job search profile generation) using the active AI provider and model.

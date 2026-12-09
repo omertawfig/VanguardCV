@@ -2,17 +2,18 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::contracts::{
-    ContactFieldKey, CvDocument, CvLanguage, CvSection, SectionKind, SkillCategoryItem,
-    TimelineEntry,
+    AiEditScope, ContactFieldKey, CvDocument, CvLanguage, CvSection, SectionKind,
+    SkillCategoryItem, TimelineEntry,
 };
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
-    render_empty_state, render_icon, render_icon_button, render_segmented_switch,
+    BadgeShape, ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
+    render_empty_state, render_icon, render_icon_button, render_pill_badge,
+    render_segmented_switch, tooltip_view,
 };
 use crate::ui::text_input::TextInput;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{RADIUS_SM, Theme};
 use crate::ui::workspace::{
-    PreviewEditTarget, PreviewMode, WorkspaceView, WorkspaceViewPage,
+    InteractiveFlowItem, PreviewEditTarget, PreviewMode, WorkspaceView, WorkspaceViewPage,
     compute_interactive_paper_metrics,
 };
 
@@ -50,7 +51,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
     };
     let zoom = workspace.preview_zoom;
     let preview_mode = workspace.preview_mode;
-    let page_count = workspace.rendered_images.len();
+    let page_count = workspace.rendered_page_count_for(doc.id);
     let is_rendering = workspace.is_rendering_pdf;
     let is_exporting = workspace.is_exporting;
     let pad_x = workspace.page_padding_x();
@@ -142,7 +143,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                             } else {
                                 "Refresh PDF"
                             },
-                            Some(IconName::Sparkles),
+                            Some(IconName::Refresh),
                             ButtonVariant::Ghost,
                             is_rendering,
                             theme,
@@ -150,6 +151,23 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 this.commit_preview_inline_edit(cx);
                                 this.flush_pending_now();
                                 this.trigger_pdf_preview_render(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_button(
+                            "preview-ai-edit-btn",
+                            if workspace.ai_state.is_running {
+                                "Working…"
+                            } else {
+                                "Edit with AI"
+                            },
+                            Some(IconName::Sparkles),
+                            ButtonVariant::Secondary,
+                            workspace.ai_state.is_running,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.commit_preview_inline_edit(cx);
+                                this.open_ai_prompt_dialog(AiEditScope::WholeCv, cx);
                                 cx.notify();
                             }),
                         ))
@@ -184,97 +202,6 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         )),
                 ),
         )
-        // Page overflow warning (when Typst produces > 1 page)
-        .when(page_count > 1, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .p(px(12.0))
-                    .rounded(px(6.0))
-                    .bg(theme.del_bg)
-                    .border_1()
-                    .border_color(theme.del_text)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(200.0))
-                            .flex()
-                            .items_start()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .pt(px(2.0))
-                                    .child(render_icon(IconName::File, 16.0, theme.del_text)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.del_text)
-                                            .child(format!(
-                                                "CV spans {page_count} pages (exceeds 1-page target)"
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.secondary)
-                                            .child("Enable the Page Compressor AI skill or trim lower-priority bullets directly on the page."),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(render_button(
-                                "overflow-compress-btn",
-                                if workspace.ai_state.is_running {
-                                    "Compressing…"
-                                } else if doc.parent_id.is_some() {
-                                    "Run Page Compressor"
-                                } else {
-                                    "Compress via variation"
-                                },
-                                Some(IconName::Sparkles),
-                                ButtonVariant::Primary,
-                                workspace.ai_state.is_running,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.commit_preview_inline_edit(cx);
-                                    this.run_page_compressor(cx);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(render_button(
-                                "overflow-go-editor-btn",
-                                "Trim in editor",
-                                Some(IconName::Edit),
-                                ButtonVariant::Secondary,
-                                false,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.navigate_to(WorkspaceViewPage::Editor, cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            )
-        })
         // Typst error banner (if compilation failed)
         .when_some(workspace.preview_error.clone(), |el, err| {
             el.child(
@@ -347,7 +274,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 IconName::File
                             },
                             15.0,
-                            theme.accent,
+                            theme.accent_icon,
                         )))
                         .child(
                             div()
@@ -363,40 +290,30 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                             },
                         ))
                         .when(page_count > 0, |el| {
-                            el.child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(if page_count == 1 {
-                                        theme.add_bg
-                                    } else {
-                                        theme.del_bg
-                                    })
-                                    .text_color(if page_count == 1 {
-                                        theme.add_text
-                                    } else {
-                                        theme.del_text
-                                    })
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!(
-                                        "{page_count} {}",
-                                        if page_count == 1 { "page" } else { "pages" }
-                                    )),
-                            )
+                            let (bg, fg, border) = if page_count == 1 {
+                                (theme.add_bg, theme.add_text, theme.add_bg)
+                            } else {
+                                (theme.input, theme.secondary, theme.border_soft)
+                            };
+                            el.child(render_pill_badge(
+                                format!(
+                                    "{page_count} {}",
+                                    if page_count == 1 { "page" } else { "pages" }
+                                ),
+                                BadgeShape::Tag,
+                                bg,
+                                fg,
+                                border,
+                            ))
                         })
                         .when(is_rendering, |el| {
-                            el.child(
-                                div()
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.accent_soft)
-                                    .text_color(theme.accent_text)
-                                    .text_size(px(11.0))
-                                    .child("Compiling…"),
-                            )
+                            el.child(render_pill_badge(
+                                "Compiling…",
+                                BadgeShape::Tag,
+                                theme.accent_soft,
+                                theme.accent_text,
+                                theme.accent_border,
+                            ))
                         }),
                 )
                 .child(
@@ -515,38 +432,59 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 .items_center()
                                 .gap(px(20.0))
                                 .when(preview_mode == PreviewMode::Interactive, |el| {
-                                    el.child(render_interactive_resume_paper(
+                                    el.children(render_interactive_resume_pages(
                                         workspace, doc, zoom, target_w, false, cx,
                                     ))
                                 })
                                 .when(
-                                    preview_mode == PreviewMode::PdfPrint
-                                        && !workspace.rendered_images.is_empty(),
+                                    preview_mode == PreviewMode::PdfPrint && page_count > 0,
                                     |el| {
                                         let mut list = el;
-                                        for img_ref in &workspace.rendered_images {
+                                        for (idx, img_ref) in
+                                            workspace.rendered_images.iter().enumerate()
+                                        {
                                             list = list.child(
                                                 div()
-                                                    .w(px(target_w))
-                                                    .h(px(target_h))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .items_center()
+                                                    .gap(px(6.0))
                                                     .flex_shrink_0()
-                                                    .rounded(px(3.0))
-                                                    .shadow_lg()
-                                                    .border_1()
-                                                    .border_color(theme.paper_border)
-                                                    .overflow_hidden()
                                                     .child(
-                                                        img(ImageSource::Render(img_ref.clone()))
-                                                            .size_full(),
-                                                    ),
+                                                        div()
+                                                            .w(px(target_w))
+                                                            .h(px(target_h))
+                                                            .flex_shrink_0()
+                                                            .rounded(px(RADIUS_SM))
+                                                            .shadow_lg()
+                                                            .border_1()
+                                                            .border_color(theme.paper_border)
+                                                            .overflow_hidden()
+                                                            .child(
+                                                                img(ImageSource::Render(
+                                                                    img_ref.clone(),
+                                                                ))
+                                                                .size_full(),
+                                                            ),
+                                                    )
+                                                    .when(page_count > 1, |p| {
+                                                        p.child(
+                                                            div()
+                                                                .text_size(px(11.0))
+                                                                .text_color(theme.muted)
+                                                                .child(format!(
+                                                                    "Page {} of {page_count}",
+                                                                    idx + 1
+                                                                )),
+                                                        )
+                                                    }),
                                             );
                                         }
                                         list
                                     },
                                 )
                                 .when(
-                                    preview_mode == PreviewMode::PdfPrint
-                                        && workspace.rendered_images.is_empty(),
+                                    preview_mode == PreviewMode::PdfPrint && page_count == 0,
                                     |el| el.child(render_resume_paper(doc, zoom, target_w, theme)),
                                 ),
                         ),
@@ -636,7 +574,7 @@ pub fn render_live_preview_pane(
     };
     let zoom = workspace.split_preview_zoom;
     let preview_mode = workspace.preview_mode;
-    let page_count = workspace.rendered_images.len();
+    let page_count = workspace.rendered_page_count_for(doc.id);
     let is_rendering = workspace.is_rendering_pdf;
 
     let is_panning = workspace.preview_pan_state.is_some_and(|p| p.is_split);
@@ -700,43 +638,30 @@ pub fn render_live_preview_pane(
                             cx,
                         ))
                         .when(is_rendering, |el| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.5))
-                                    .rounded(px(4.0))
-                                    .bg(theme.accent_soft)
-                                    .text_color(theme.accent_text)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Compiling…"),
-                            )
+                            el.child(render_pill_badge(
+                                "Compiling…",
+                                BadgeShape::Tag,
+                                theme.accent_soft,
+                                theme.accent_text,
+                                theme.accent_border,
+                            ))
                         })
                         .when(!is_rendering && page_count > 0, |el| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.5))
-                                    .rounded(px(4.0))
-                                    .bg(if page_count == 1 {
-                                        theme.add_bg
-                                    } else {
-                                        theme.del_bg
-                                    })
-                                    .text_color(if page_count == 1 {
-                                        theme.add_text
-                                    } else {
-                                        theme.del_text
-                                    })
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!(
-                                        "{page_count} {}",
-                                        if page_count == 1 { "page" } else { "pages" }
-                                    )),
-                            )
+                            let (bg, fg, border) = if page_count == 1 {
+                                (theme.add_bg, theme.add_text, theme.add_bg)
+                            } else {
+                                (theme.input, theme.secondary, theme.border_soft)
+                            };
+                            el.child(render_pill_badge(
+                                format!(
+                                    "{page_count} {}",
+                                    if page_count == 1 { "page" } else { "pages" }
+                                ),
+                                BadgeShape::Tag,
+                                bg,
+                                fg,
+                                border,
+                            ))
                         }),
                 )
                 .child(
@@ -783,7 +708,7 @@ pub fn render_live_preview_pane(
                         ))
                         .child(render_icon_button(
                             "split-refresh-btn",
-                            IconName::Sparkles,
+                            IconName::Refresh,
                             "Refresh PDF",
                             is_rendering,
                             theme,
@@ -808,72 +733,6 @@ pub fn render_live_preview_pane(
                         )),
                 ),
         )
-        // Compact Page Overflow Alert + One-Click Page Compressor
-        .when(page_count > 1, |el| {
-            el.child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w_0()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .border_b_1()
-                    .border_color(theme.del_text)
-                    .bg(theme.del_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .items_start()
-                            .gap(px(8.0))
-                            .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
-                                IconName::File,
-                                13.0,
-                                theme.del_text,
-                            )))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.0))
-                                    .line_height(px(16.0))
-                                    .text_color(theme.del_text)
-                                    .child(format!(
-                                        "CV spans {page_count} pages (exceeds 1-page target)."
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(render_button(
-                                "split-run-compressor-btn",
-                                if workspace.ai_state.is_running {
-                                    "Compressing…"
-                                } else if doc.parent_id.is_some() {
-                                    "Run Page Compressor"
-                                } else {
-                                    "Compress via variation"
-                                },
-                                Some(IconName::Sparkles),
-                                ButtonVariant::Primary,
-                                workspace.ai_state.is_running,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.commit_preview_inline_edit(cx);
-                                    this.run_page_compressor(cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            )
-        })
         // Compact Typst Error Banner
         .when_some(workspace.preview_error.clone(), |el, err| {
             el.child(
@@ -940,8 +799,12 @@ pub fn render_live_preview_pane(
                                         return;
                                     }
                                 }
+                                let delta = event.delta.pixel_delta(px(28.0));
                                 let max = this.split_preview_scroll.max_offset();
-                                if f32::from(max.width) > 1.0 || f32::from(max.height) > 1.0 {
+                                let moved_x = f32::from(max.width) > 1.0 && delta.x.abs() > px(0.1);
+                                let moved_y =
+                                    f32::from(max.height) > 1.0 && delta.y.abs() > px(0.1);
+                                if moved_x || moved_y {
                                     cx.notify();
                                 }
                             },
@@ -958,13 +821,12 @@ pub fn render_live_preview_pane(
                                 .items_center()
                                 .gap(px(14.0))
                                 .when(preview_mode == PreviewMode::Interactive, |el| {
-                                    el.child(render_interactive_resume_paper(
+                                    el.children(render_interactive_resume_pages(
                                         workspace, doc, zoom, target_w, true, cx,
                                     ))
                                 })
                                 .when(
-                                    preview_mode == PreviewMode::PdfPrint
-                                        && !workspace.rendered_images.is_empty(),
+                                    preview_mode == PreviewMode::PdfPrint && page_count > 0,
                                     |el| {
                                         let mut list = el;
                                         for (idx, img_ref) in
@@ -982,7 +844,7 @@ pub fn render_live_preview_pane(
                                                             .w(px(target_w))
                                                             .h(px(target_h))
                                                             .flex_shrink_0()
-                                                            .rounded(px(3.0))
+                                                            .rounded(px(RADIUS_SM))
                                                             .shadow_md()
                                                             .border_1()
                                                             .border_color(theme.paper_border)
@@ -1011,8 +873,7 @@ pub fn render_live_preview_pane(
                                     },
                                 )
                                 .when(
-                                    preview_mode == PreviewMode::PdfPrint
-                                        && workspace.rendered_images.is_empty(),
+                                    preview_mode == PreviewMode::PdfPrint && page_count == 0,
                                     |el| el.child(render_resume_paper(doc, zoom, target_w, theme)),
                                 ),
                         ),
@@ -1248,14 +1109,14 @@ impl PaperEditCtx {
     }
 }
 
-fn render_interactive_resume_paper(
+fn render_interactive_resume_pages(
     workspace: &WorkspaceView,
     doc: &CvDocument,
     zoom: u32,
     target_width: f32,
     is_split: bool,
     cx: &mut Context<WorkspaceView>,
-) -> Stateful<Div> {
+) -> Vec<Div> {
     let metrics = compute_interactive_paper_metrics(target_width, zoom, is_split);
     let scale = metrics.scale;
     let language = doc.body.language;
@@ -1315,50 +1176,202 @@ fn render_interactive_resume_paper(
         .cloned()
         .collect();
 
-    div()
-        .id(el_id(format!("{}-sheet", pctx.id_scope)))
-        .w(px(target_width))
-        .min_h(px(metrics.min_height))
-        .px(px(metrics.pad_x))
-        .py(px(metrics.pad_y))
-        .bg(pctx.paper_bg)
-        .text_color(pctx.paper_text)
-        .border_1()
-        .border_color(pctx.paper_border)
-        .rounded(px(4.0))
-        .shadow_sm()
-        .overflow_hidden()
-        .when(!is_rtl, |el| el.font_family("Libertinus Serif"))
-        .when(is_rtl, |el| el.font_family("Amiri"))
-        .flex()
-        .flex_col()
-        .gap(px(10.5 * scale))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                this.commit_preview_inline_edit(cx);
-            }),
-        )
-        // 1. Personal Information Header (Centered, Zero-Trust local PII)
-        .child(render_interactive_header(
-            header,
-            &ordered_contacts,
-            &enabled_links,
-            &custom_fields,
-            &pctx,
-            cx,
-        ))
-        // 2. Structured Body Sections
-        .children(
-            doc.body
-                .sections
-                .iter()
-                .filter(|s| s.enabled)
-                .map(|sec| render_interactive_section(sec, &pctx, cx)),
-        )
-        // 3. Quiet Template Footer Action (+ Add section)
-        .child(
+    let pages = workspace.cached_interactive_pages(doc);
+    let total_pages = pages.len();
+    let a4_page_h = (target_width * std::f32::consts::SQRT_2).round();
+    let sheet_min_h = if total_pages > 1 {
+        a4_page_h
+    } else {
+        metrics.min_height
+    };
+
+    pages
+        .iter()
+        .enumerate()
+        .map(|(page_idx, page)| {
+            let mut sheet = div()
+                .id(el_id(format!("{}-sheet-p{page_idx}", pctx.id_scope)))
+                .w(px(target_width))
+                .min_h(px(sheet_min_h))
+                .px(px(metrics.pad_x))
+                .py(px(metrics.pad_y))
+                .bg(pctx.paper_bg)
+                .text_color(pctx.paper_text)
+                .border_1()
+                .border_color(pctx.paper_border)
+                .rounded(px(4.0))
+                .shadow_sm()
+                .overflow_hidden()
+                .when(!is_rtl, |el| el.font_family("Libertinus Serif"))
+                .when(is_rtl, |el| el.font_family("Amiri"))
+                .flex()
+                .flex_col()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.commit_preview_inline_edit(cx);
+                    }),
+                );
+
+            let header_data = InteractiveHeaderData {
+                header,
+                ordered_contacts: &ordered_contacts,
+                enabled_links: &enabled_links,
+                custom_fields: &custom_fields,
+            };
+            for (item_idx, item) in page.items.iter().copied().enumerate() {
+                if let Some(el) = render_interactive_flow_item(
+                    doc,
+                    &header_data,
+                    item,
+                    item_idx == 0,
+                    &pctx,
+                    cx,
+                ) {
+                    sheet = sheet.child(el);
+                }
+            }
+
             div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .flex_shrink_0()
+                .child(sheet)
+                .when(total_pages > 1, |p| {
+                    p.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.muted)
+                            .child(format!("Page {} of {total_pages}", page_idx + 1)),
+                    )
+                })
+        })
+        .collect()
+}
+
+struct InteractiveHeaderData<'a> {
+    header: &'a crate::contracts::PiiContactHeader,
+    ordered_contacts: &'a [ContactFieldKey],
+    enabled_links: &'a [crate::contracts::SocialLink],
+    custom_fields: &'a [crate::contracts::CustomHeaderField],
+}
+
+fn render_interactive_flow_item(
+    doc: &CvDocument,
+    header_data: &InteractiveHeaderData<'_>,
+    item: InteractiveFlowItem,
+    is_first_on_page: bool,
+    pctx: &PaperEditCtx,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<Div> {
+    let scale = pctx.scale;
+    let is_rtl = pctx.is_rtl;
+
+    match item {
+        InteractiveFlowItem::Header => Some(
+            div().w_full().pb(px(2.0 * scale)).child(
+                render_interactive_header(
+                    header_data.header,
+                    header_data.ordered_contacts,
+                    header_data.enabled_links,
+                    header_data.custom_fields,
+                    pctx,
+                    cx,
+                ),
+            ),
+        ),
+        InteractiveFlowItem::SectionHeader { section_id } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            Some(
+                div()
+                    .w_full()
+                    .when(!is_first_on_page, |d| d.pt(px(10.5 * scale)))
+                    .pb(px(4.5 * scale))
+                    .child(render_interactive_section_header(sec, pctx, cx)),
+            )
+        }
+        InteractiveFlowItem::SummaryBody { section_id } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            let SectionKind::Summary { text } = &sec.kind else {
+                return None;
+            };
+            Some(render_interactive_summary_body(section_id, text, pctx, cx))
+        }
+        InteractiveFlowItem::EmptySectionPrompt { section_id } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            render_interactive_empty_prompt(sec, pctx, cx)
+        }
+        InteractiveFlowItem::EntryHeader {
+            section_id,
+            entry_id,
+            is_first_in_section,
+        } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            let SectionKind::TimelineEntries { entries } = &sec.kind else {
+                return None;
+            };
+            let entry = entries.iter().find(|e| e.id == entry_id)?;
+            Some(
+                div()
+                    .w_full()
+                    .when(!is_first_on_page && !is_first_in_section, |d| {
+                        d.pt(px(7.0 * scale))
+                    })
+                    .pb(px(2.0 * scale))
+                    .child(render_interactive_entry_header(section_id, entry, pctx, cx)),
+            )
+        }
+        InteractiveFlowItem::Bullet {
+            section_id,
+            entry_id,
+            bullet_id,
+        } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            let bullet = match (&sec.kind, entry_id) {
+                (SectionKind::TimelineEntries { entries }, Some(eid)) => entries
+                    .iter()
+                    .find(|e| e.id == eid)?
+                    .bullets
+                    .iter()
+                    .find(|b| b.id == bullet_id)?,
+                (SectionKind::SimpleBulletList { items }, None) => {
+                    items.iter().find(|b| b.id == bullet_id)?
+                }
+                _ => return None,
+            };
+            Some(
+                div()
+                    .w_full()
+                    .when(!is_first_on_page, |d| d.pt(px(1.5 * scale)))
+                    .when(entry_id.is_some() && !is_rtl, |d| d.pl(px(8.0 * scale)))
+                    .when(entry_id.is_some() && is_rtl, |d| d.pr(px(8.0 * scale)))
+                    .child(render_interactive_bullet_row(
+                        section_id, entry_id, bullet, pctx, cx,
+                    )),
+            )
+        }
+        InteractiveFlowItem::SkillCategory {
+            section_id,
+            category_id,
+        } => {
+            let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            let SectionKind::CategorizedInlineList { categories } = &sec.kind else {
+                return None;
+            };
+            let cat = categories.iter().find(|c| c.id == category_id)?;
+            Some(
+                div()
+                    .w_full()
+                    .when(!is_first_on_page, |d| d.pt(px(2.0 * scale)))
+                    .child(render_interactive_category(section_id, cat, pctx, cx)),
+            )
+        }
+        InteractiveFlowItem::FooterAddSection => Some(
+            div()
+                .w_full()
+                .when(!is_first_on_page, |d| d.mt(px(10.5 * scale)))
                 .pt(px(6.0 * scale))
                 .border_t_1()
                 .border_color(pctx.paper_footer_rule)
@@ -1366,7 +1379,7 @@ fn render_interactive_resume_paper(
                 .items_center()
                 .justify_center()
                 .child(render_paper_chip_button(
-                    &pctx,
+                    pctx,
                     "add-section",
                     "+ Add section",
                     cx.listener(|this, _, _, cx| {
@@ -1375,7 +1388,8 @@ fn render_interactive_resume_paper(
                         cx.notify();
                     }),
                 )),
-        )
+        ),
+    }
 }
 
 fn render_interactive_header(
@@ -1535,6 +1549,7 @@ fn render_interactive_header(
                 .child(render_paper_delete_chip(
                     pctx,
                     &format!("social-del-{link_id}"),
+                    "Remove link",
                     cx.listener(move |this, _, _, cx| {
                         this.preview_delete_social_link(link_id, cx);
                     }),
@@ -1669,7 +1684,7 @@ fn render_interactive_header(
     header_col
 }
 
-fn render_interactive_section(
+fn render_interactive_section_header(
     sec: &CvSection,
     pctx: &PaperEditCtx,
     cx: &mut Context<WorkspaceView>,
@@ -1719,53 +1734,52 @@ fn render_interactive_section(
         SectionKind::Summary { .. } => None,
     };
 
-    let mut section_div = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.5 * scale))
-        // Section title + action chip + full-width bottom rule
+        .gap(px(2.0 * scale))
         .child(
             div()
                 .w_full()
                 .flex()
-                .flex_col()
-                .gap(px(2.0 * scale))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .when(is_rtl, |el| el.flex_row_reverse())
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w_0().child(render_block_paper_slot(
-                            pctx,
-                            &format!("sec-title-{sec_id}"),
-                            PreviewEditTarget::SectionTitle { section_id: sec_id },
-                            title_display,
-                            title_empty,
-                            px((12.5 * scale).max(10.5)),
-                            px((15.5 * scale).max(13.5)),
-                            FontWeight::BOLD,
-                            pctx.paper_text,
-                            false,
-                            is_rtl,
-                            cx,
-                        )))
-                        .when_some(section_add_chip, |el, chip| el.child(chip)),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px((1.0 * scale).max(1.0)))
-                        .bg(pctx.paper_rule),
-                ),
-        );
+                .when(is_rtl, |el| el.flex_row_reverse())
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(div().flex_1().min_w_0().child(render_block_paper_slot(
+                    pctx,
+                    &format!("sec-title-{sec_id}"),
+                    PreviewEditTarget::SectionTitle { section_id: sec_id },
+                    title_display,
+                    title_empty,
+                    px((12.5 * scale).max(10.5)),
+                    px((15.5 * scale).max(13.5)),
+                    FontWeight::BOLD,
+                    pctx.paper_text,
+                    false,
+                    is_rtl,
+                    cx,
+                )))
+                .when_some(section_add_chip, |el, chip| el.child(chip)),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px((1.0 * scale).max(1.0)))
+                .bg(pctx.paper_rule),
+        )
+}
 
-    match &sec.kind {
-        SectionKind::Summary { text } => {
-            let empty = text.trim().is_empty();
+fn render_interactive_summary_body(
+    sec_id: uuid::Uuid,
+    text: &str,
+    pctx: &PaperEditCtx,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let scale = pctx.scale;
+    let is_rtl = pctx.is_rtl;
+    let empty = text.trim().is_empty();
             let display = if empty {
                 if is_rtl {
                     "انقر هنا لكتابة ملخص مهني موجز يبرز خبراتك وإنجازاتك…".to_string()
@@ -1773,29 +1787,34 @@ fn render_interactive_section(
                     "Click here to write a concise summary of your experience and impact…"
                         .to_string()
                 }
-            } else {
-                text.clone()
-            };
-            section_div = section_div.child(render_block_paper_slot(
-                pctx,
-                &format!("sec-summary-{sec_id}"),
-                PreviewEditTarget::SummaryText { section_id: sec_id },
-                display,
-                empty,
-                px((11.0 * scale).max(10.0)),
-                px((15.2 * scale).max(13.5)),
-                FontWeight::NORMAL,
-                pctx.paper_body,
-                false,
-                is_rtl,
-                cx,
-            ));
-        }
-        SectionKind::TimelineEntries { entries } => {
-            let active_entries: Vec<&TimelineEntry> =
-                entries.iter().filter(|e| e.enabled).collect();
-            if active_entries.is_empty() {
-                section_div = section_div.child(render_empty_section_prompt(
+    } else {
+        text.to_string()
+    };
+    div().w_full().child(render_block_paper_slot(
+        pctx,
+        &format!("sec-summary-{sec_id}"),
+        PreviewEditTarget::SummaryText { section_id: sec_id },
+        display,
+        empty,
+        px((11.0 * scale).max(10.0)),
+        px((15.2 * scale).max(13.5)),
+        FontWeight::NORMAL,
+        pctx.paper_body,
+        false,
+        is_rtl,
+        cx,
+    ))
+}
+
+fn render_interactive_empty_prompt(
+    sec: &CvSection,
+    pctx: &PaperEditCtx,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<Div> {
+    let is_rtl = pctx.is_rtl;
+    let sec_id = sec.id;
+    match &sec.kind {
+        SectionKind::TimelineEntries { .. } => Some(div().w_full().child(render_empty_section_prompt(
                     pctx,
                     &format!("empty-timeline-{sec_id}"),
                     if is_rtl {
@@ -1806,20 +1825,8 @@ fn render_interactive_section(
                     cx.listener(move |this, _, window, cx| {
                         this.preview_add_timeline_entry(sec_id, window, cx);
                     }),
-                ));
-            } else {
-                let mut list = div().w_full().flex().flex_col().gap(px(7.0 * scale));
-                for entry in active_entries {
-                    list = list.child(render_interactive_entry(sec_id, entry, pctx, cx));
-                }
-                section_div = section_div.child(list);
-            }
-        }
-        SectionKind::CategorizedInlineList { categories } => {
-            let active_cats: Vec<&SkillCategoryItem> =
-                categories.iter().filter(|c| c.enabled).collect();
-            if active_cats.is_empty() {
-                section_div = section_div.child(render_empty_section_prompt(
+                ))),
+        SectionKind::CategorizedInlineList { .. } => Some(div().w_full().child(render_empty_section_prompt(
                     pctx,
                     &format!("empty-skills-{sec_id}"),
                     if is_rtl {
@@ -1830,19 +1837,8 @@ fn render_interactive_section(
                     cx.listener(move |this, _, window, cx| {
                         this.preview_add_skill_category(sec_id, window, cx);
                     }),
-                ));
-            } else {
-                let mut list = div().w_full().flex().flex_col().gap(px(2.0 * scale));
-                for cat in active_cats {
-                    list = list.child(render_interactive_category(sec_id, cat, pctx, cx));
-                }
-                section_div = section_div.child(list);
-            }
-        }
-        SectionKind::SimpleBulletList { items } => {
-            let active_items: Vec<_> = items.iter().filter(|i| i.enabled).collect();
-            if active_items.is_empty() {
-                section_div = section_div.child(render_empty_section_prompt(
+                ))),
+        SectionKind::SimpleBulletList { .. } => Some(div().w_full().child(render_empty_section_prompt(
                     pctx,
                     &format!("empty-list-{sec_id}"),
                     if is_rtl {
@@ -1853,21 +1849,12 @@ fn render_interactive_section(
                     cx.listener(move |this, _, window, cx| {
                         this.preview_add_bullet(sec_id, None, window, cx);
                     }),
-                ));
-            } else {
-                let mut list = div().w_full().flex().flex_col().gap(px(2.0 * scale));
-                for item in active_items {
-                    list = list.child(render_interactive_bullet_row(sec_id, None, item, pctx, cx));
-                }
-                section_div = section_div.child(list);
-            }
-        }
+                ))),
+        SectionKind::Summary { .. } => None,
     }
-
-    section_div
 }
 
-fn render_interactive_entry(
+fn render_interactive_entry_header(
     sec_id: uuid::Uuid,
     entry: &TimelineEntry,
     pctx: &PaperEditCtx,
@@ -1995,6 +1982,7 @@ fn render_interactive_entry(
         .child(render_paper_delete_chip(
             pctx,
             &format!("entry-del-{entry_id}"),
+            "Remove entry",
             cx.listener(move |this, _, _, cx| {
                 this.preview_delete_timeline_entry(sec_id, entry_id, cx);
             }),
@@ -2059,38 +2047,13 @@ fn render_interactive_entry(
             }),
         ));
 
-    let active_bullets: Vec<_> = entry.bullets.iter().filter(|b| b.enabled).collect();
-    let mut entry_col = div()
+    div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(1.5 * scale))
         .child(primary_row)
-        .child(secondary_row);
-
-    if !active_bullets.is_empty() {
-        let mut bullets_col = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(1.5 * scale))
-            .pt(px(1.0 * scale))
-            .when(!is_rtl, |el| el.pl(px(8.0 * scale)))
-            .when(is_rtl, |el| el.pr(px(8.0 * scale)));
-
-        for bullet in active_bullets {
-            bullets_col = bullets_col.child(render_interactive_bullet_row(
-                sec_id,
-                Some(entry_id),
-                bullet,
-                pctx,
-                cx,
-            ));
-        }
-        entry_col = entry_col.child(bullets_col);
-    }
-
-    entry_col
+        .child(secondary_row)
 }
 
 fn render_interactive_bullet_row(
@@ -2149,6 +2112,7 @@ fn render_interactive_bullet_row(
         .child(render_paper_delete_chip(
             pctx,
             &format!("bullet-del-{bullet_id}"),
+            "Remove bullet",
             cx.listener(move |this, _, _, cx| {
                 this.preview_delete_bullet(sec_id, entry_id, bullet_id, cx);
             }),
@@ -2253,6 +2217,7 @@ fn render_interactive_category(
         .child(render_paper_delete_chip(
             pctx,
             &format!("cat-del-{cat_id}"),
+            "Remove category",
             cx.listener(move |this, _, _, cx| {
                 this.preview_delete_skill_category(sec_id, cat_id, cx);
             }),
@@ -2285,7 +2250,7 @@ fn render_block_paper_slot(
             .min_w_0()
             .px(px(3.0))
             .mx(px(-3.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(pctx.paper_slot_active_bg)
             .border_1()
             .border_color(pctx.focus_ring)
@@ -2308,7 +2273,7 @@ fn render_block_paper_slot(
             .min_w_0()
             .px(px(3.0))
             .mx(px(-3.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(pctx.transparent)
             .hover(move |s| s.bg(hover_bg).border_color(hover_border))
@@ -2356,7 +2321,7 @@ fn render_inline_paper_slot(
             .id(id)
             .w(active_width)
             .px(px(4.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .bg(pctx.paper_slot_active_bg)
             .border_1()
             .border_color(pctx.focus_ring)
@@ -2375,7 +2340,7 @@ fn render_inline_paper_slot(
             .cursor(CursorStyle::IBeam)
             .px(px(3.0))
             .mx(px(-2.0))
-            .rounded(px(3.0))
+            .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(pctx.transparent)
             .hover(move |s| s.bg(hover_bg).border_color(hover_border))
@@ -2415,7 +2380,7 @@ fn render_paper_chip_button(
         .font_family("Inter")
         .px(px((5.5 * scale).max(5.0)))
         .py(px(1.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .bg(pctx.paper_action_bg)
         .border_1()
         .border_color(pctx.paper_action_border)
@@ -2435,6 +2400,7 @@ fn render_paper_chip_button(
 fn render_paper_delete_chip(
     pctx: &PaperEditCtx,
     key: &str,
+    tooltip: &'static str,
     on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let scale = pctx.scale;
@@ -2444,20 +2410,21 @@ fn render_paper_delete_chip(
         .id(el_id(format!("{}-{key}", pctx.id_scope)))
         .cursor_pointer()
         .flex_shrink_0()
-        .size(px((14.0 * scale).clamp(13.0, 14.5)))
-        .rounded(px(3.0))
+        .size(px((18.0 * scale).clamp(16.0, 20.0)))
+        .rounded(px(4.0))
         .flex()
         .items_center()
         .justify_center()
         .hover(move |s| s.bg(hover_bg))
         .active(move |s| s.bg(active_bg))
+        .tooltip(move |_window, cx| tooltip_view(tooltip, cx))
         .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             cx.stop_propagation();
             on_click(ev, window, cx);
         })
         .child(render_icon(
             IconName::Close,
-            (9.5 * scale).clamp(8.5, 10.5),
+            (10.0 * scale).clamp(9.0, 11.0),
             pctx.paper_delete_icon,
         ))
 }
@@ -2476,7 +2443,7 @@ fn render_empty_section_prompt(
         .w_full()
         .px(px(6.0))
         .py(px(4.0))
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(pctx.paper_action_border)
         .bg(pctx.paper_empty_bg)
@@ -2524,7 +2491,7 @@ pub fn render_resume_paper(doc: &CvDocument, zoom: u32, target_width: f32, theme
         .text_color(theme.paper_text)
         .border_1()
         .border_color(theme.paper_border)
-        .rounded(px(3.0))
+        .rounded(px(RADIUS_SM))
         .shadow_md()
         .when(!is_rtl, |el| el.font_family("Libertinus Serif"))
         .when(is_rtl, |el| el.font_family("Amiri"))

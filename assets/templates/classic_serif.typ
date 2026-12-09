@@ -51,13 +51,13 @@
   // -------------------------------------------------------------------------
   for section in data.sections {
     block(breakable: false, sticky: true, above: 9pt, below: 3pt)[
-      #text(size: 11pt, weight: "bold", upper(section.title))
+      #(metadata("sec:" + section.id) + text(size: 11pt, weight: "bold", upper(section.title)))
       #v(-4pt)
       #line(length: 100%, stroke: 0.6pt)
     ]
 
     if section.kind == "summary" {
-      text(section.text)
+      metadata("sum:" + section.id) + text(section.text)
     } else if section.kind == "timeline" {
       for entry in section.entries {
         block(breakable: false, sticky: true)[
@@ -65,7 +65,7 @@
             columns: (1fr, auto),
             column-gutter: 12pt,
             align: (left, right),
-            text(weight: "bold", entry.heading),
+            metadata("ent:" + entry.id) + text(weight: "bold", entry.heading),
             text(weight: "bold", entry.dates),
           )
           #if entry.secondary != none [
@@ -75,8 +75,8 @@
         for bullet in entry.bullets {
           grid(
             columns: (12pt, 1fr),
-            text("•"),
-            text(bullet),
+            metadata("bul:" + bullet.id) + text("•"),
+            text(bullet.text),
           )
         }
         v(4pt)
@@ -84,7 +84,7 @@
     } else if section.kind == "inline" {
       for cat in section.categories {
         par[
-          • #text(weight: "bold")[#cat.label:]
+          #metadata("cat:" + cat.id)• #text(weight: "bold")[#cat.label:]
           #if cat.items.len() > 0 [ #cat.items.join(cat.separator)]
         ]
       }
@@ -92,8 +92,8 @@
       for item in section.items {
         grid(
           columns: (12pt, 1fr),
-          text("•"),
-          text(item),
+          metadata("bul:" + item.id) + text("•"),
+          text(item.text),
         )
       }
     }

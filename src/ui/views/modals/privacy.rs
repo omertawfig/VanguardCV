@@ -34,7 +34,7 @@ pub(super) fn render_payload_modal(
                         .flex()
                         .items_start()
                         .gap(px(8.0))
-                        .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(IconName::Shield, 14.0, theme.accent)))
+                        .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(IconName::Shield, 14.0, theme.accent_icon)))
                         .child(
                             div()
                                 .flex_1()

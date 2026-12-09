@@ -47,7 +47,7 @@ impl InMemoryRepository {
     pub fn with_sample_data() -> Self {
         let repo = Self::new();
         let doc = sample_root_document();
-        let mut state = repo.state.lock().unwrap();
+        let mut state = repo.state.lock().unwrap_or_else(|e| e.into_inner());
         state.order.push(doc.id);
         state.docs.insert(doc.id, doc);
         drop(state);
@@ -926,6 +926,87 @@ impl AiOrchestrator for MockAiOrchestrator {
             proposal: proposal.clone(),
         });
         Ok(Some(proposal))
+    }
+
+    async fn edit_cv_with_prompt(
+        &self,
+        request: ScopedAiEditRequest,
+        payload: ScrubbedPayload,
+        events: AiEventSink,
+    ) -> Result<VariationOutcome> {
+        let run_id = Uuid::new_v4();
+        let _ = events.send(AiEvent::RunStarted { run_id });
+        let allowed = crate::ai::allowed_item_ids_for_scope(&request.scope, &payload.body)?;
+        let mut proposals = Vec::new();
+        for section in &payload.body.sections {
+            match &section.kind {
+                SectionKind::Summary { text } => {
+                    if allowed.as_ref().is_none_or(|ids| ids.contains(&section.id)) {
+                        let prop = AiProposal::SummaryRewrite {
+                            section_id: section.id,
+                            original: text.clone(),
+                            proposed: format!("{} ({})", text, request.instruction.trim()),
+                        };
+                        let _ = events.send(AiEvent::Proposal {
+                            proposal: prop.clone(),
+                        });
+                        proposals.push(prop);
+                    }
+                }
+                SectionKind::TimelineEntries { entries } => {
+                    for entry in entries {
+                        for bullet in &entry.bullets {
+                            if allowed.as_ref().is_none_or(|ids| ids.contains(&bullet.id)) {
+                                let prop = AiProposal::BulletRewrite {
+                                    bullet_id: bullet.id,
+                                    original: bullet.text.clone(),
+                                    proposed: format!(
+                                        "{} ({})",
+                                        bullet.text,
+                                        request.instruction.trim()
+                                    ),
+                                    rationale: "Mock scoped edit.".to_string(),
+                                };
+                                let _ = events.send(AiEvent::Proposal {
+                                    proposal: prop.clone(),
+                                });
+                                proposals.push(prop);
+                                break;
+                            }
+                        }
+                    }
+                }
+                SectionKind::SimpleBulletList { items } => {
+                    if let Some(bullet) = items
+                        .iter()
+                        .find(|b| allowed.as_ref().is_none_or(|ids| ids.contains(&b.id)))
+                    {
+                        let prop = AiProposal::BulletRewrite {
+                            bullet_id: bullet.id,
+                            original: bullet.text.clone(),
+                            proposed: format!("{} ({})", bullet.text, request.instruction.trim()),
+                            rationale: "Mock scoped edit.".to_string(),
+                        };
+                        let _ = events.send(AiEvent::Proposal {
+                            proposal: prop.clone(),
+                        });
+                        proposals.push(prop);
+                    }
+                }
+                SectionKind::CategorizedInlineList { .. } => {}
+            }
+        }
+        let summary = "Mock scoped AI edit completed.".to_string();
+        let _ = events.send(AiEvent::RunCompleted {
+            run_id,
+            summary: summary.clone(),
+        });
+        Ok(VariationOutcome {
+            child_cv_id: request.cv_id,
+            proposals,
+            ats_score: None,
+            summary,
+        })
     }
 
     fn auth_status(&self) -> ChatGptAuthStatus {

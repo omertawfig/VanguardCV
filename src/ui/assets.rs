@@ -32,6 +32,11 @@ impl AssetSource for VanguardAssets {
                 r#"<path d="m11 3 2.1 5.9L19 11l-5.9 2.1L11 19l-2.1-5.9L3 11l5.9-2.1Z" /><path d="M19 2v4m-2-2h4M20 17v4m-2-2h4" />"#,
                 r#"</svg>"#
             )),
+            "icons/refresh.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" /><path d="M16 16h5v5" />"#,
+                r#"</svg>"#
+            )),
             "icons/shield.svg" => Some(concat!(
                 r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
                 r#"<path d="m12 3 8 3v5c0 5-3.4 8.1-8 10-4.6-1.9-8-5-8-10V6Z" /><path d="m8.5 12 2.2 2.2 4.8-4.8" />"#,
@@ -190,6 +195,7 @@ impl AssetSource for VanguardAssets {
             "icons/file.svg".into(),
             "icons/edit.svg".into(),
             "icons/sparkles.svg".into(),
+            "icons/refresh.svg".into(),
             "icons/shield.svg".into(),
             "icons/settings.svg".into(),
             "icons/chevron.svg".into(),

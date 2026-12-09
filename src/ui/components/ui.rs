@@ -41,6 +41,7 @@ pub enum IconName {
     File,
     Edit,
     Sparkles,
+    Refresh,
     Shield,
     Settings,
     Chevron,
@@ -78,6 +79,7 @@ impl IconName {
             IconName::File => "icons/file.svg",
             IconName::Edit => "icons/edit.svg",
             IconName::Sparkles => "icons/sparkles.svg",
+            IconName::Refresh => "icons/refresh.svg",
             IconName::Shield => "icons/shield.svg",
             IconName::Settings => "icons/settings.svg",
             IconName::Chevron => "icons/chevron.svg",
@@ -703,7 +705,7 @@ pub fn render_selectable_pill(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let element_id = ElementId::Name(id.into());
-    let hover_border = theme.accent;
+    let hover_border = theme.accent_border;
 
     let mut el = div()
         .id(element_id)
@@ -721,7 +723,7 @@ pub fn render_selectable_pill(
         })
         .border_1()
         .border_color(if selected {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border_control
         })
@@ -744,7 +746,7 @@ pub fn render_selectable_pill(
         el = el.child(render_icon(
             ic,
             11.0,
-            if selected { theme.accent } else { theme.muted },
+            if selected { theme.accent_icon } else { theme.muted },
         ));
     }
     el.child(label.into())

@@ -24,7 +24,9 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
         .filter(|d| d.parent_id.is_some())
         .collect();
 
-    let query = workspace.library_query.trim().to_lowercase();
+    let query_trimmed = workspace.library_query.trim();
+    let query_lower = (!query_trimmed.is_empty()).then(|| query_trimmed.to_lowercase());
+    let query = query_lower.as_deref().unwrap_or("");
     let contains_ci = |haystack: &str, needle_lower: &str| -> bool {
         if needle_lower.is_empty() {
             return true;
@@ -53,9 +55,9 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
             .as_ref()
             .map(|j| j.target_role.as_str())
             .unwrap_or("");
-        contains_ci(&doc.title, &query)
-            || contains_ci(job_company, &query)
-            || contains_ci(job_role, &query)
+        contains_ci(&doc.title, query)
+            || contains_ci(job_company, query)
+            || contains_ci(job_role, query)
     };
 
     let sort_docs = |items: &mut Vec<&CvDocument>| match workspace.library_sort {
@@ -65,7 +67,7 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
 
     let mut visible_masters: Vec<&CvDocument> = masters
         .iter()
-        .cloned()
+        .copied()
         .filter(|root| {
             matches(root)
                 || (workspace.library_filter == LibraryFilter::All
@@ -78,7 +80,7 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
 
     let mut visible_variations: Vec<&CvDocument> = variations
         .iter()
-        .cloned()
+        .copied()
         .filter(|doc| {
             let root = masters.iter().find(|m| Some(m.id) == doc.parent_id);
             matches(doc) || root.map(|r| matches(r)).unwrap_or(false)
@@ -581,7 +583,7 @@ fn render_master_card(
                         this.open_document(root_id_for_open, WorkspaceViewPage::Editor, cx);
                         cx.notify();
                     }))
-                    .child(div().flex_shrink_0().child(render_icon(IconName::File, 18.0, theme.accent)))
+                    .child(div().flex_shrink_0().child(render_icon(IconName::File, 18.0, theme.accent_icon)))
                     .child(
                         div()
                             .flex_1()
@@ -856,7 +858,7 @@ fn render_variation_row(
                     this.open_document(doc_id_open, WorkspaceViewPage::Editor, cx);
                     cx.notify();
                 }))
-                .child(render_icon(IconName::Branch, 14.0, theme.accent)),
+                .child(render_icon(IconName::Branch, 14.0, theme.accent_icon)),
         )
         // Variation title and role
         .child(

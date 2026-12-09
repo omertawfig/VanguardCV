@@ -2,7 +2,7 @@
 ; Ships a clean application binary with zero pre-populated database files.
 
 #ifndef AppVersion
-  #define AppVersion "0.0.5"
+  #define AppVersion "0.0.6"
 #endif
 
 #define AppName "VanguardCV"

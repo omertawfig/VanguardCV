@@ -91,6 +91,46 @@ fn payload_preview_fingerprint(doc: &CvDocument) -> u64 {
     hasher.finish()
 }
 
+fn remap_scope_for_branched_doc(scope: &AiEditScope, branched: &CvDocument) -> AiEditScope {
+    match scope {
+        AiEditScope::WholeCv => AiEditScope::WholeCv,
+        AiEditScope::Section { section_id } => {
+            let mapped = branched
+                .body
+                .sections
+                .iter()
+                .find(|s| s.origin_item_id == Some(*section_id) || s.id == *section_id)
+                .map(|s| s.id)
+                .unwrap_or(*section_id);
+            AiEditScope::Section { section_id: mapped }
+        }
+        AiEditScope::Entry {
+            section_id,
+            entry_id,
+        } => {
+            let sec = branched
+                .body
+                .sections
+                .iter()
+                .find(|s| s.origin_item_id == Some(*section_id) || s.id == *section_id);
+            let mapped_sec = sec.map(|s| s.id).unwrap_or(*section_id);
+            let mapped_entry = sec
+                .and_then(|s| match &s.kind {
+                    SectionKind::TimelineEntries { entries } => entries
+                        .iter()
+                        .find(|e| e.origin_item_id == Some(*entry_id) || e.id == *entry_id)
+                        .map(|e| e.id),
+                    _ => None,
+                })
+                .unwrap_or(*entry_id);
+            AiEditScope::Entry {
+                section_id: mapped_sec,
+                entry_id: mapped_entry,
+            }
+        }
+    }
+}
+
 impl WorkspaceView {
     // -----------------------------------------------------------------------
     // Official Sign in with ChatGPT Engine (Tailoring + Inline Bullet Rewrite)
@@ -98,41 +138,6 @@ impl WorkspaceView {
 
     pub fn start_ai_tailoring_for_active(&mut self, cx: &mut Context<Self>) {
         self.launch_ai_tailoring_pass(None, "Before AI tailoring pass", cx);
-    }
-
-    /// One-click Page Compressor launched directly from the PDF page-overflow warning banner.
-    pub fn run_page_compressor(&mut self, cx: &mut Context<Self>) {
-        if self.ai_state.is_running {
-            self.notify("An AI tailoring run is already in progress.");
-            return;
-        }
-        let Some(active) = self.active_document().cloned() else {
-            self.notify("Select a CV from the library first.");
-            return;
-        };
-        if active.parent_id.is_none() {
-            self.open_variation_dialog(Some(active.id), cx);
-            self.variation_skills.insert("page_compressor".to_string());
-            self.notify(
-                "Master CVs are AI-protected. Create a variation with Page Compressor selected to fit 1 page.",
-            );
-            return;
-        }
-        self.chatgpt_auth = self.services.ai.auth_status();
-        if !self.services.ai.is_configured() {
-            self.navigate_to(WorkspaceViewPage::Settings, cx);
-            self.notify("Connect ChatGPT or Google Gemini API in Settings to run Page Compressor.");
-            return;
-        }
-        if self.current_view != WorkspaceViewPage::Editor {
-            self.split_preview_open = true;
-            self.navigate_to(WorkspaceViewPage::Editor, cx);
-        }
-        self.launch_ai_tailoring_pass(
-            Some(vec!["page_compressor".to_string()]),
-            "Before Page Compressor AI pass",
-            cx,
-        );
     }
 
     fn launch_ai_tailoring_pass(
@@ -288,15 +293,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.active_document().cloned() else {
-            self.notify("Select a variation CV first.");
+            self.notify("Select a CV first.");
             return;
         };
-        if active.parent_id.is_none() {
-            self.notify_error(
-                "AI rewrites are only allowed on tailored variations. Master CVs stay protected.",
-            );
-            return;
-        }
         self.chatgpt_auth = self.services.ai.auth_status();
         if !self.services.ai.is_configured() {
             let msg = match self.active_provider {
@@ -349,7 +348,10 @@ impl WorkspaceView {
             }
         }
 
+        let is_rtl = active.body.language.is_rtl();
         self.rewrite_instruction_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
+            i.set_placeholder(placeholders::ai_bullet_prompt(is_rtl));
             i.set_value("");
             cx.notify();
         });
@@ -358,6 +360,291 @@ impl WorkspaceView {
             section_id,
             bullet_id,
         });
+    }
+
+    pub fn open_ai_prompt_dialog(&mut self, scope: AiEditScope, cx: &mut Context<Self>) {
+        let Some(active) = self.active_document().cloned() else {
+            self.notify("Select a CV first.");
+            return;
+        };
+        self.chatgpt_auth = self.services.ai.auth_status();
+        if !self.services.ai.is_configured() {
+            let msg = match self.active_provider {
+                AiProviderKind::ChatGpt => {
+                    if self.chatgpt_auth.signed_in && !self.chatgpt_auth.plan_usage_enabled {
+                        "Enable ChatGPT plan usage in Settings to run AI edits."
+                    } else {
+                        "Sign in with ChatGPT (or switch to Google Gemini API) in Settings to run AI edits."
+                    }
+                }
+                AiProviderKind::GeminiApi => {
+                    "Enter and save your Google Gemini API key in Settings to run AI edits."
+                }
+            };
+            self.notify_error(msg);
+            return;
+        }
+        if self.ai_state.is_running {
+            self.notify("Wait for the current AI task to finish.");
+            return;
+        }
+
+        let enabled_skills: Vec<SkillManifest> = self
+            .services
+            .skills
+            .list()
+            .into_iter()
+            .filter(|s| s.enabled)
+            .collect();
+        let enabled_ids: HashSet<String> = enabled_skills.iter().map(|s| s.id.clone()).collect();
+
+        self.rewrite_selected_skills.clear();
+        if let Some(jc) = active.job_context.as_ref() {
+            for id in &jc.applied_skill_ids {
+                if enabled_ids.contains(id) {
+                    self.rewrite_selected_skills.insert(id.clone());
+                }
+            }
+        }
+        if self.rewrite_selected_skills.is_empty() {
+            for s in &enabled_skills {
+                if s.default_enabled {
+                    self.rewrite_selected_skills.insert(s.id.clone());
+                }
+            }
+        }
+        if self.rewrite_selected_skills.is_empty() {
+            for s in &enabled_skills {
+                self.rewrite_selected_skills.insert(s.id.clone());
+            }
+        }
+
+        let is_rtl = active.body.language.is_rtl();
+        let prompt_placeholder = match &scope {
+            AiEditScope::WholeCv => placeholders::ai_whole_cv_prompt(is_rtl),
+            AiEditScope::Section { .. } => placeholders::ai_section_prompt(is_rtl),
+            AiEditScope::Entry { .. } => placeholders::ai_entry_prompt(is_rtl),
+        };
+        self.rewrite_instruction_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
+            i.set_placeholder(prompt_placeholder);
+            i.set_value("");
+            cx.notify();
+        });
+        self.ai_prompt_create_variation = false;
+        self.ai_prompt_variation_title_input.update(cx, |i, cx| {
+            i.set_rtl(is_rtl);
+            i.set_placeholder(placeholders::ai_variation_title(is_rtl));
+            i.set_value("");
+            cx.notify();
+        });
+
+        self.active_dialog = Some(Dialog::AiPromptEdit { scope });
+    }
+
+    pub fn apply_ai_prompt_preset(
+        &mut self,
+        prompt: &str,
+        enable_skill_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.rewrite_instruction_input.update(cx, |i, cx| {
+            i.set_value(prompt);
+            cx.notify();
+        });
+        if let Some(skill_id) = enable_skill_id {
+            let exists = self
+                .services
+                .skills
+                .list()
+                .iter()
+                .any(|s| s.enabled && s.id == skill_id);
+            if exists {
+                self.rewrite_selected_skills.insert(skill_id.to_string());
+            }
+        }
+    }
+
+    pub fn submit_ai_prompt_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::AiPromptEdit { scope }) = self.active_dialog.clone() else {
+            return;
+        };
+        let instruction = self
+            .rewrite_instruction_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+        let mut skill_ids: Vec<String> = self.rewrite_selected_skills.iter().cloned().collect();
+        skill_ids.sort();
+
+        if matches!(scope, AiEditScope::WholeCv) && instruction.is_empty() && skill_ids.is_empty() {
+            self.notify_error("Enter a prompt or select at least one AI skill.");
+            return;
+        }
+
+        let create_variation = self.ai_prompt_create_variation;
+        let custom_var_title = self
+            .ai_prompt_variation_title_input
+            .read(cx)
+            .text()
+            .trim()
+            .to_string();
+
+        self.active_dialog = None;
+        self.run_scoped_ai_edit(
+            scope,
+            instruction,
+            skill_ids,
+            create_variation,
+            (!custom_var_title.is_empty()).then_some(custom_var_title),
+            cx,
+        );
+    }
+
+    fn run_scoped_ai_edit(
+        &mut self,
+        mut scope: AiEditScope,
+        instruction: String,
+        skill_ids: Vec<String>,
+        create_variation: bool,
+        custom_variation_title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.active_document().cloned() else {
+            self.notify("Select a CV first.");
+            return;
+        };
+        self.chatgpt_auth = self.services.ai.auth_status();
+        if !self.services.ai.is_configured() {
+            self.notify_error("Configure ChatGPT or Google Gemini API in Settings first.");
+            return;
+        }
+        if self.ai_state.is_running {
+            self.notify("Wait for the current AI task to finish.");
+            return;
+        }
+
+        self.flush_pending_now();
+
+        if self.current_view != WorkspaceViewPage::Editor {
+            self.split_preview_open = true;
+            self.navigate_to(WorkspaceViewPage::Editor, cx);
+        }
+
+        let target_doc = if create_variation {
+            let root_id = active.parent_id.unwrap_or(active.id);
+            let mut jc = active.job_context.clone().unwrap_or_default();
+            jc.applied_skill_ids = skill_ids.clone();
+            let var_title = custom_variation_title
+                .unwrap_or_else(|| format!("{} (AI Edit)", active.title));
+            match self
+                .services
+                .repository
+                .branch_sub_variation(root_id, &var_title, jc)
+            {
+                Ok(mut branched) => {
+                    if active.parent_id.is_some() {
+                        // Preserve edits from the active variation while keeping fresh child lineage.
+                        branched.pii_header = active.pii_header.clone();
+                        branched.body = active.body;
+                        if let Err(err) = self.services.repository.save(&branched) {
+                            self.notify_error(format!("Could not save new variation: {err}"));
+                            return;
+                        }
+                    } else {
+                        scope = remap_scope_for_branched_doc(&scope, &branched);
+                    }
+                    self.documents.push(branched.clone());
+                    self.active_doc_id = Some(branched.id);
+                    self.refresh_snapshots();
+                    self.trigger_pdf_preview_render(cx);
+                    branched
+                }
+                Err(err) => {
+                    self.notify_error(format!("Could not create variation: {err}"));
+                    return;
+                }
+            }
+        } else {
+            active
+        };
+
+        let snapshot_label = match &scope {
+            AiEditScope::WholeCv => "Before whole-CV AI prompt edit",
+            AiEditScope::Section { .. } => "Before section AI edit",
+            AiEditScope::Entry { .. } => "Before entry AI edit",
+        };
+        if let Err(err) = snapshots::snapshot_before_ai(
+            self.services.repository.as_ref(),
+            target_doc.id,
+            snapshot_label,
+        ) {
+            tracing::warn!("Pre-AI snapshot failed: {err}");
+        } else {
+            self.refresh_snapshots();
+        }
+
+        let payload = match self
+            .services
+            .privacy
+            .scrub(&target_doc.body, &target_doc.pii_header)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                self.notify_error(format!("PII scrubber failed: {err}"));
+                return;
+            }
+        };
+
+        let doc_id = target_doc.id;
+        let redactions = payload.redaction_count;
+        let active_model = self.active_model_id().to_string();
+        let scope_label = match &scope {
+            AiEditScope::WholeCv => "CV",
+            AiEditScope::Section { .. } => "section",
+            AiEditScope::Entry { .. } => "entry",
+        };
+        self.ai_state = AiAgentState {
+            is_running: true,
+            target_doc_id: Some(doc_id),
+            step: format!(
+                "Scrubbed ({redactions} PII tokens redacted). Streaming {scope_label} edits from {active_model}…"
+            ),
+            streamed_text: String::new(),
+            error: None,
+        };
+
+        let request = ScopedAiEditRequest {
+            cv_id: doc_id,
+            scope,
+            instruction,
+            skill_ids,
+        };
+
+        let ai = self.services.ai.clone();
+        let (tx, mut rx) = unbounded_channel::<AiEvent>();
+
+        crate::runtime::handle().spawn(async move {
+            let _ = ai.edit_cv_with_prompt(request, payload, tx).await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.recv().await {
+                let is_terminal = matches!(
+                    event,
+                    AiEvent::RunCompleted { .. } | AiEvent::RunFailed { .. }
+                );
+                let _ = this.update(cx, |view, cx| {
+                    view.handle_ai_event(doc_id, event, cx);
+                    cx.notify();
+                });
+                if is_terminal {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn toggle_rewrite_skill(&mut self, skill_id: &str) {
@@ -403,15 +690,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.active_document().cloned() else {
-            self.notify("Select a variation CV first.");
+            self.notify("Select a CV first.");
             return;
         };
-        if active.parent_id.is_none() {
-            self.notify_error(
-                "AI rewrites are only allowed on tailored variations. Master CVs stay protected.",
-            );
-            return;
-        }
         self.chatgpt_auth = self.services.ai.auth_status();
         if !self.services.ai.is_configured() {
             self.notify_error("Configure ChatGPT or Google Gemini API in Settings first.");
@@ -423,6 +704,18 @@ impl WorkspaceView {
         }
 
         self.flush_pending_now();
+
+        if active.parent_id.is_none() {
+            if let Err(err) = snapshots::snapshot_before_ai(
+                self.services.repository.as_ref(),
+                active.id,
+                "Before inline bullet AI rewrite",
+            ) {
+                tracing::warn!("Pre-AI snapshot failed: {err}");
+            } else {
+                self.refresh_snapshots();
+            }
+        }
 
         let payload = match self
             .services
@@ -590,9 +883,15 @@ impl WorkspaceView {
             }
             self.flush_pending_now();
             if let Some(doc) = self.documents.iter_mut().find(|d| d.id == active_id) {
+                let is_master = doc.parent_id.is_none();
                 let mut candidate = doc.clone();
                 apply_ai_proposal(&mut candidate, &proposal.proposal);
-                match self.services.repository.save_ai_batch(&candidate) {
+                let save_res = if is_master {
+                    self.services.repository.save(&candidate)
+                } else {
+                    self.services.repository.save_ai_batch(&candidate)
+                };
+                match save_res {
                     Ok(()) => {
                         if let Ok(reloaded) = self.services.repository.load(active_id) {
                             *doc = reloaded;
@@ -606,7 +905,11 @@ impl WorkspaceView {
                             self.editing_proposal_id = None;
                         }
                         self.trigger_pdf_preview_render(cx);
-                        self.notify("Change accepted and saved. Master CV is unchanged.");
+                        if is_master {
+                            self.notify("Change accepted and saved to Master CV.");
+                        } else {
+                            self.notify("Change accepted and saved. Master CV is unchanged.");
+                        }
                     }
                     Err(err) => {
                         self.notify_error(format!("Could not save AI change: {err}"));
@@ -727,11 +1030,17 @@ impl WorkspaceView {
         self.flush_pending_now();
 
         if let Some(doc) = self.documents.iter_mut().find(|d| d.id == active_id) {
+            let is_master = doc.parent_id.is_none();
             let mut candidate = doc.clone();
             for item in &safe {
                 apply_ai_proposal(&mut candidate, &item.proposal);
             }
-            match self.services.repository.save_ai_batch(&candidate) {
+            let save_res = if is_master {
+                self.services.repository.save(&candidate)
+            } else {
+                self.services.repository.save_ai_batch(&candidate)
+            };
+            match save_res {
                 Ok(()) => {
                     if let Ok(reloaded) = self.services.repository.load(active_id) {
                         *doc = reloaded;
@@ -741,11 +1050,18 @@ impl WorkspaceView {
                     self.editing_proposal_id = None;
                     if blocked.is_empty() {
                         self.proposals.remove(&active_id);
-                        self.notify(format!(
-                            "Accepted {} {}. Master CV is unchanged.",
-                            safe.len(),
-                            if safe.len() == 1 { "change" } else { "changes" }
-                        ));
+                        let noun = if safe.len() == 1 { "change" } else { "changes" };
+                        if is_master {
+                            self.notify(format!(
+                                "Accepted {} {noun} to Master CV.",
+                                safe.len()
+                            ));
+                        } else {
+                            self.notify(format!(
+                                "Accepted {} {noun}. Master CV is unchanged.",
+                                safe.len()
+                            ));
+                        }
                     } else {
                         self.proposals.insert(active_id, blocked.clone());
                         self.notify(format!(

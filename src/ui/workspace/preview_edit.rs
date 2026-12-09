@@ -68,6 +68,461 @@ pub fn compute_interactive_paper_metrics(
     }
 }
 
+/// Atomic flow element placed onto a paginated interactive A4 sheet so multi-page CVs
+/// render as discrete A4 pages while every inline text slot remains fully editable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveFlowItem {
+    Header,
+    SectionHeader {
+        section_id: ItemId,
+    },
+    SummaryBody {
+        section_id: ItemId,
+    },
+    EmptySectionPrompt {
+        section_id: ItemId,
+    },
+    EntryHeader {
+        section_id: ItemId,
+        entry_id: ItemId,
+        is_first_in_section: bool,
+    },
+    Bullet {
+        section_id: ItemId,
+        entry_id: Option<ItemId>,
+        bullet_id: ItemId,
+    },
+    SkillCategory {
+        section_id: ItemId,
+        category_id: ItemId,
+    },
+    FooterAddSection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InteractivePage {
+    pub items: Vec<InteractiveFlowItem>,
+}
+
+/// Usable content width of an A4 PDF page (595.28pt minus 0.65in left & right margins),
+/// matching `assets/templates/classic_serif.typ` and `classic_arabic.typ`.
+const PDF_CONTENT_WIDTH_PT: f32 = 501.68;
+/// Usable content height of an A4 PDF page (841.89pt minus 0.60in top & bottom margins),
+/// matching `assets/templates/classic_serif.typ` and `classic_arabic.typ`.
+const PDF_CONTENT_HEIGHT_PT: f32 = 755.49;
+
+fn estimate_wrapped_lines(text: &str, max_width: f32, avg_char_w: f32) -> usize {
+    let chars_per_line = (max_width / avg_char_w.max(3.0)).floor().max(12.0) as usize;
+    let mut total_lines = 0usize;
+    for raw_line in text.split('\n') {
+        let len = raw_line.chars().count();
+        if len == 0 {
+            total_lines += 1;
+        } else {
+            total_lines += len.div_ceil(chars_per_line);
+        }
+    }
+    total_lines.max(1)
+}
+
+fn estimate_pdf_header_height_pt(doc: &CvDocument) -> f32 {
+    let header = &doc.pii_header;
+    let is_rtl = doc.body.language.is_rtl();
+    let mut h = if is_rtl { 24.0_f32 } else { 22.0_f32 }; // 18pt bold name
+
+    if header
+        .headline_job_title
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        h += if is_rtl { 18.0 } else { 15.5 }; // 11.5pt bold headline
+    }
+
+    let contact_items = header.contact_display_items();
+    if !contact_items.is_empty() {
+        let joined_len: usize = contact_items
+            .iter()
+            .map(|it| it.text.chars().count())
+            .sum::<usize>()
+            + contact_items.len().saturating_sub(1) * 3;
+        let rows = ((joined_len as f32 * 4.1) / PDF_CONTENT_WIDTH_PT)
+            .ceil()
+            .clamp(1.0, 4.0);
+        h += rows * if is_rtl { 16.0 } else { 13.5 };
+    }
+
+    let enabled_links: Vec<&str> = header
+        .social_links
+        .iter()
+        .filter(|l| l.enabled && (!l.url.trim().is_empty() || !l.display_text.trim().is_empty()))
+        .map(|l| {
+            let d = l.display_text.trim();
+            if !d.is_empty() { d } else { l.url.trim() }
+        })
+        .collect();
+    if !enabled_links.is_empty() {
+        let joined_len: usize = enabled_links
+            .iter()
+            .map(|s| s.chars().count())
+            .sum::<usize>()
+            + enabled_links.len().saturating_sub(1) * 3;
+        let rows = ((joined_len as f32 * 4.1) / PDF_CONTENT_WIDTH_PT)
+            .ceil()
+            .clamp(1.0, 4.0);
+        h += rows * if is_rtl { 16.0 } else { 13.5 };
+    }
+
+    h + 6.0
+}
+
+/// Estimates the rendered height of `item` in Typst A4 PDF points (independent of
+/// desktop viewport width, zoom, or inline edit controls) so each interactive page
+/// spans the exact content of one compiled PDF page.
+fn estimate_pdf_item_height_pt(
+    doc: &CvDocument,
+    item: &InteractiveFlowItem,
+    is_first_on_page: bool,
+) -> f32 {
+    let is_rtl = doc.body.language.is_rtl();
+    let (line_h, line_step, block_gap, avg_char_w) = if is_rtl {
+        (13.0_f32, 19.5_f32, 6.8_f32, 4.30_f32)
+    } else {
+        (9.5_f32, 14.5_f32, 6.0_f32, 4.25_f32)
+    };
+
+    match item {
+        InteractiveFlowItem::Header => estimate_pdf_header_height_pt(doc),
+        InteractiveFlowItem::SectionHeader { .. } => {
+            let above = if is_first_on_page { 0.0 } else { 9.0 };
+            let title_and_rule = if is_rtl { 18.5 } else { 15.5 };
+            above + title_and_rule
+        }
+        InteractiveFlowItem::SummaryBody { section_id } => {
+            let text = doc
+                .body
+                .sections
+                .iter()
+                .find(|s| s.id == *section_id)
+                .and_then(|s| match &s.kind {
+                    SectionKind::Summary { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            if text.trim().is_empty() {
+                return 0.0;
+            }
+            let lines = estimate_wrapped_lines(text, PDF_CONTENT_WIDTH_PT, avg_char_w);
+            line_h + (lines - 1) as f32 * line_step + block_gap
+        }
+        InteractiveFlowItem::EmptySectionPrompt { .. } | InteractiveFlowItem::FooterAddSection => {
+            0.0
+        }
+        InteractiveFlowItem::EntryHeader {
+            section_id,
+            entry_id,
+            is_first_in_section,
+        } => {
+            let top = if is_first_on_page || *is_first_in_section {
+                0.0
+            } else {
+                8.0
+            };
+            let entry = find_entry(doc, *section_id, *entry_id);
+            let primary_text = entry.map(|e| e.primary_heading.as_str()).unwrap_or("");
+            let secondary_text = entry
+                .and_then(|e| e.secondary_heading.as_deref())
+                .unwrap_or("")
+                .trim();
+            let p_lines = estimate_wrapped_lines(primary_text, 376.0, avg_char_w * 1.07);
+            let mut h = top + line_h + (p_lines - 1) as f32 * line_step;
+            if !secondary_text.is_empty() {
+                let s_lines =
+                    estimate_wrapped_lines(secondary_text, PDF_CONTENT_WIDTH_PT, avg_char_w * 1.05);
+                h += block_gap * 0.65 + line_h + (s_lines - 1) as f32 * line_step;
+            }
+            h + block_gap
+        }
+        InteractiveFlowItem::Bullet {
+            section_id,
+            entry_id,
+            bullet_id,
+        } => {
+            let text = find_bullet(doc, *section_id, *entry_id, *bullet_id)
+                .map(|b| b.text.as_str())
+                .unwrap_or("");
+            if text.trim().is_empty() {
+                return line_h + block_gap;
+            }
+            let lines = estimate_wrapped_lines(text, PDF_CONTENT_WIDTH_PT - 12.0, avg_char_w);
+            line_h + (lines - 1) as f32 * line_step + block_gap
+        }
+        InteractiveFlowItem::SkillCategory {
+            section_id,
+            category_id,
+        } => {
+            let Some(cat) = find_category(doc, *section_id, *category_id) else {
+                return 0.0;
+            };
+            let joined = cat.joined_items();
+            let combined = format!("• {}: {}", cat.category_label, joined);
+            let lines = estimate_wrapped_lines(&combined, PDF_CONTENT_WIDTH_PT, avg_char_w);
+            line_h + (lines - 1) as f32 * line_step + block_gap
+        }
+    }
+}
+
+fn pack_groups_with_budget(
+    doc: &CvDocument,
+    groups: &[Vec<InteractiveFlowItem>],
+    budget_pt: f32,
+) -> Vec<InteractivePage> {
+    let mut pages: Vec<InteractivePage> = Vec::new();
+    let mut current_items: Vec<InteractiveFlowItem> = Vec::new();
+    let mut current_h: f32 = 0.0;
+
+    for group in groups {
+        let mut group_h = 0.0_f32;
+        for (i, item) in group.iter().enumerate() {
+            let is_first = current_items.is_empty() && i == 0;
+            group_h += estimate_pdf_item_height_pt(doc, item, is_first);
+        }
+
+        if !current_items.is_empty() && current_h + group_h > budget_pt {
+            pages.push(InteractivePage {
+                items: std::mem::take(&mut current_items),
+            });
+            current_h = 0.0;
+            group_h = 0.0;
+            for (i, item) in group.iter().enumerate() {
+                group_h += estimate_pdf_item_height_pt(doc, item, i == 0);
+            }
+        }
+
+        current_items.extend(group.iter().cloned());
+        current_h += group_h;
+    }
+
+    if !current_items.is_empty() || pages.is_empty() {
+        pages.push(InteractivePage {
+            items: current_items,
+        });
+    }
+
+    pages
+}
+
+fn flow_item_pdf_key(item: &InteractiveFlowItem) -> Option<PdfFlowItemKey> {
+    match item {
+        InteractiveFlowItem::SectionHeader { section_id } => {
+            Some(PdfFlowItemKey::SectionHeader(*section_id))
+        }
+        InteractiveFlowItem::SummaryBody { section_id } => {
+            Some(PdfFlowItemKey::SummaryBody(*section_id))
+        }
+        InteractiveFlowItem::EntryHeader { entry_id, .. } => {
+            Some(PdfFlowItemKey::EntryHeader(*entry_id))
+        }
+        InteractiveFlowItem::Bullet { bullet_id, .. } => Some(PdfFlowItemKey::Bullet(*bullet_id)),
+        InteractiveFlowItem::SkillCategory { category_id, .. } => {
+            Some(PdfFlowItemKey::SkillCategory(*category_id))
+        }
+        InteractiveFlowItem::Header
+        | InteractiveFlowItem::EmptySectionPrompt { .. }
+        | InteractiveFlowItem::FooterAddSection => None,
+    }
+}
+
+/// Maps document-ordered interactive items directly onto the exact 0-based PDF
+/// pages reported by Typst's layout introspector.
+///
+/// Uncompiled empty drafts (e.g. a newly added blank bullet or empty section)
+/// stay attached to their parent/preceding item's page so in-place editing
+/// remains uninterrupted. Returns `None` if `layout` has no matching items or
+/// is out of order relative to a freshly reordered document, allowing a clean
+/// fallback until the next background Typst compile completes.
+fn try_partition_from_pdf_layout(
+    items: &[InteractiveFlowItem],
+    layout: &PdfPageLayout,
+) -> Option<Vec<InteractivePage>> {
+    if layout.page_count == 0 {
+        return None;
+    }
+    if layout.page_count == 1 {
+        return Some(vec![InteractivePage {
+            items: items.to_vec(),
+        }]);
+    }
+
+    let mut pages: Vec<InteractivePage> = (0..layout.page_count)
+        .map(|_| InteractivePage { items: Vec::new() })
+        .collect();
+    let mut current_page = 0usize;
+    let mut matched_items = 0usize;
+
+    for &item in items {
+        if matches!(item, InteractiveFlowItem::Header) {
+            pages[0].items.push(item);
+            continue;
+        }
+        if let Some(key) = flow_item_pdf_key(&item)
+            && let Some(&pdf_page) = layout.item_pages.get(&key)
+        {
+            let clamped_page = pdf_page.min(layout.page_count - 1);
+            if clamped_page < current_page {
+                // Layout is stale across a recent section/entry reorder.
+                return None;
+            }
+            matched_items += 1;
+            current_page = clamped_page;
+        }
+        pages[current_page].items.push(item);
+    }
+
+    if matched_items == 0 {
+        return None;
+    }
+
+    pages.retain(|p| !p.items.is_empty());
+    Some(pages)
+}
+
+/// Partitions the interactive CV sheet into discrete pages whose content matches
+/// the compiled A4 PDF 1-to-1 (independent of desktop window width or zoom) while
+/// preserving full in-place text editing.
+///
+/// When `pdf_layout` is available from the live Typst compiler, every rendered
+/// section header, summary, timeline entry, bullet, and skill category is placed
+/// on the exact 0-based page Typst assigned it. Before the first compile finishes
+/// (or if compilation fails), falls back to a PDF-point height estimate with
+/// keep-with-next anti-orphan grouping.
+pub fn partition_interactive_pages(
+    doc: &CvDocument,
+    pdf_layout: Option<&PdfPageLayout>,
+) -> Vec<InteractivePage> {
+    // Build atomic keep-with-next groups in exact document order.
+    let mut groups: Vec<Vec<InteractiveFlowItem>> = Vec::new();
+    groups.push(vec![InteractiveFlowItem::Header]);
+
+    for sec in doc.body.sections.iter().filter(|s| s.enabled) {
+        let sec_header = InteractiveFlowItem::SectionHeader { section_id: sec.id };
+        match &sec.kind {
+            SectionKind::Summary { .. } => {
+                groups.push(vec![
+                    sec_header,
+                    InteractiveFlowItem::SummaryBody { section_id: sec.id },
+                ]);
+            }
+            SectionKind::TimelineEntries { entries } => {
+                let active_entries: Vec<&TimelineEntry> =
+                    entries.iter().filter(|e| e.enabled).collect();
+                if active_entries.is_empty() {
+                    groups.push(vec![
+                        sec_header,
+                        InteractiveFlowItem::EmptySectionPrompt { section_id: sec.id },
+                    ]);
+                } else {
+                    for (entry_idx, entry) in active_entries.iter().enumerate() {
+                        let active_bullets: Vec<&BulletItem> =
+                            entry.bullets.iter().filter(|b| b.enabled).collect();
+                        let mut head_group = Vec::new();
+                        if entry_idx == 0 {
+                            head_group.push(sec_header);
+                        }
+                        head_group.push(InteractiveFlowItem::EntryHeader {
+                            section_id: sec.id,
+                            entry_id: entry.id,
+                            is_first_in_section: entry_idx == 0,
+                        });
+                        if let Some(first_bullet) = active_bullets.first() {
+                            head_group.push(InteractiveFlowItem::Bullet {
+                                section_id: sec.id,
+                                entry_id: Some(entry.id),
+                                bullet_id: first_bullet.id,
+                            });
+                        }
+                        groups.push(head_group);
+                        for bullet in active_bullets.iter().skip(1) {
+                            groups.push(vec![InteractiveFlowItem::Bullet {
+                                section_id: sec.id,
+                                entry_id: Some(entry.id),
+                                bullet_id: bullet.id,
+                            }]);
+                        }
+                    }
+                }
+            }
+            SectionKind::CategorizedInlineList { categories } => {
+                let active_cats: Vec<&SkillCategoryItem> =
+                    categories.iter().filter(|c| c.enabled).collect();
+                if active_cats.is_empty() {
+                    groups.push(vec![
+                        sec_header,
+                        InteractiveFlowItem::EmptySectionPrompt { section_id: sec.id },
+                    ]);
+                } else {
+                    for (cat_idx, cat) in active_cats.iter().enumerate() {
+                        let mut grp = Vec::new();
+                        if cat_idx == 0 {
+                            grp.push(sec_header);
+                        }
+                        grp.push(InteractiveFlowItem::SkillCategory {
+                            section_id: sec.id,
+                            category_id: cat.id,
+                        });
+                        groups.push(grp);
+                    }
+                }
+            }
+            SectionKind::SimpleBulletList { items } => {
+                let active_items: Vec<&BulletItem> = items.iter().filter(|i| i.enabled).collect();
+                if active_items.is_empty() {
+                    groups.push(vec![
+                        sec_header,
+                        InteractiveFlowItem::EmptySectionPrompt { section_id: sec.id },
+                    ]);
+                } else {
+                    for (item_idx, item) in active_items.iter().enumerate() {
+                        let mut grp = Vec::new();
+                        if item_idx == 0 {
+                            grp.push(sec_header);
+                        }
+                        grp.push(InteractiveFlowItem::Bullet {
+                            section_id: sec.id,
+                            entry_id: None,
+                            bullet_id: item.id,
+                        });
+                        groups.push(grp);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pages = if groups.len() <= 1 {
+        vec![InteractivePage {
+            items: groups.into_iter().flatten().collect(),
+        }]
+    } else if let Some(layout) = pdf_layout
+        && let Some(exact) = try_partition_from_pdf_layout(
+            &groups.iter().flatten().cloned().collect::<Vec<_>>(),
+            layout,
+        )
+    {
+        exact
+    } else {
+        pack_groups_with_budget(doc, &groups, PDF_CONTENT_HEIGHT_PT)
+    };
+
+    if let Some(last) = pages.last_mut() {
+        last.items.push(InteractiveFlowItem::FooterAddSection);
+    } else {
+        pages.push(InteractivePage {
+            items: vec![InteractiveFlowItem::FooterAddSection],
+        });
+    }
+
+    pages
+}
 /// Identifies a single bounded text slot inside the structured CV template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewEditTarget {
@@ -1050,6 +1505,35 @@ fn find_category_mut(
 }
 
 impl WorkspaceView {
+    /// Returns the memoized interactive A4 page partition for `doc`, recomputing
+    /// only when the document identity, version/timestamp, or compiled Typst
+    /// layout revision changes.
+    pub fn cached_interactive_pages(&self, doc: &CvDocument) -> std::rc::Rc<Vec<InteractivePage>> {
+        let updated_at_nanos = doc.updated_at.timestamp_nanos_opt().unwrap_or(0);
+        let layout = (self.rendered_doc_id == Some(doc.id))
+            .then_some(self.rendered_page_layout.as_ref())
+            .flatten();
+        let layout_revision = layout.map(|_| self.rendered_layout_revision);
+
+        if let Some(cached) = self.interactive_pages_cache.borrow().as_ref()
+            && cached.doc_id == doc.id
+            && cached.doc_version == doc.version
+            && cached.updated_at_nanos == updated_at_nanos
+            && cached.layout_revision == layout_revision
+        {
+            return std::rc::Rc::clone(&cached.pages);
+        }
+        let pages = std::rc::Rc::new(partition_interactive_pages(doc, layout));
+        *self.interactive_pages_cache.borrow_mut() = Some(CachedInteractivePages {
+            doc_id: doc.id,
+            doc_version: doc.version,
+            updated_at_nanos,
+            layout_revision,
+            pages: std::rc::Rc::clone(&pages),
+        });
+        pages
+    }
+
     pub fn set_preview_mode(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
         if self.preview_mode == mode {
             return;
@@ -1694,5 +2178,222 @@ mod preview_edit_tests {
         let split = compute_interactive_paper_metrics(732.0, 100, true);
         assert!((split.scale - 1.0).abs() < f32::EPSILON);
         assert!(split.pad_x >= 48.0);
+    }
+
+    #[core::prelude::v1::test]
+    fn interactive_page_partition_matches_pdf_items_one_to_one() {
+        use crate::contracts::PdfCompiler;
+        use crate::pdf::typst_compiler::TypstCompiler;
+
+        let compiler = TypstCompiler::new().expect("bundled fonts load");
+
+        let starter = starter_doc(CvLanguage::English);
+        let starter_preview = compiler
+            .render_preview_with_layout(&starter.pii_header, &starter.body, 10)
+            .expect("starter compiles");
+        let starter_layout = starter_preview
+            .layout
+            .as_ref()
+            .expect("Typst provides exact page layout");
+        assert_eq!(starter_layout.page_count, 1);
+
+        let starter_pages = partition_interactive_pages(&starter, Some(starter_layout));
+        assert_eq!(starter_pages.len(), 1, "starter CV should fit on 1 page");
+        assert_eq!(
+            partition_interactive_pages(&starter, None).len(),
+            1,
+            "starter CV fallback estimate should also fit on 1 page"
+        );
+        assert!(matches!(
+            starter_pages[0].items.first(),
+            Some(InteractiveFlowItem::Header)
+        ));
+        assert!(matches!(
+            starter_pages[0].items.last(),
+            Some(InteractiveFlowItem::FooterAddSection)
+        ));
+
+        // Build a long multi-page English CV covering Summary, Timeline, SimpleBulletList,
+        // and CategorizedInlineList plus an uncompiled empty draft bullet.
+        let mut long_doc = starter_doc(CvLanguage::English);
+        let draft_bullet_id = Uuid::new_v4();
+        if let SectionKind::TimelineEntries { entries } = &mut long_doc.body.sections[1].kind {
+            for role_idx in 0..7 {
+                let mut bullets: Vec<BulletItem> = (0..5)
+                    .map(|b_idx| {
+                        BulletItem::new(format!(
+                            "Architected distributed zero-trust telemetry pipeline #{role_idx}-{b_idx} processing 4.2M events/sec across multi-region Kubernetes clusters while cutting p99 latency by 38%."
+                        ))
+                    })
+                    .collect();
+                if role_idx == 2 {
+                    let mut blank = BulletItem::new("");
+                    blank.id = draft_bullet_id;
+                    bullets.push(blank);
+                }
+                entries.push(TimelineEntry {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    primary_heading: format!("Security Engineering Corp #{role_idx}"),
+                    secondary_heading: Some(format!("Staff Security Engineer {role_idx}")),
+                    start_date: "Jan 2021".to_string(),
+                    end_date: Some("Dec 2024".to_string()),
+                    is_current: false,
+                    bullets,
+                    tags: Vec::new(),
+                    enabled: true,
+                });
+            }
+        }
+        long_doc.body.sections.push(CvSection {
+            id: Uuid::new_v4(),
+            origin_item_id: None,
+            title: "Certifications".to_string(),
+            enabled: true,
+            kind: SectionKind::SimpleBulletList {
+                items: vec![
+                    BulletItem::new("OSCP — Offensive Security Certified Professional"),
+                    BulletItem::new("CKS — Certified Kubernetes Security Specialist"),
+                ],
+            },
+        });
+
+        let preview = compiler
+            .render_preview_with_layout(&long_doc.pii_header, &long_doc.body, 10)
+            .expect("long CV compiles");
+        let layout = preview
+            .layout
+            .as_ref()
+            .expect("Typst provides exact page layout");
+        assert!(
+            layout.page_count >= 2,
+            "long CV should compile to >= 2 PDF pages, got {}",
+            layout.page_count
+        );
+        assert_eq!(preview.pages.len(), layout.page_count);
+
+        let synced_pages = partition_interactive_pages(&long_doc, Some(layout));
+        assert_eq!(
+            synced_pages.len(),
+            layout.page_count,
+            "interactive editor pages must match compiled PDF page count"
+        );
+
+        // Verify exact 1-to-1 item parity: every rendered item is on the EXACT
+        // same 0-based page as Typst's compiled PagedDocument.
+        let mut verified_keys = 0usize;
+        let mut saw_draft_bullet = false;
+        for (page_idx, page) in synced_pages.iter().enumerate() {
+            assert!(
+                !matches!(
+                    page.items.last(),
+                    Some(InteractiveFlowItem::SectionHeader { .. })
+                        | Some(InteractiveFlowItem::EntryHeader { .. })
+                ),
+                "page {} ended with an orphaned heading: {:?}",
+                page_idx + 1,
+                page.items.last()
+            );
+            for item in &page.items {
+                if matches!(
+                    item,
+                    InteractiveFlowItem::Bullet { bullet_id, .. } if *bullet_id == draft_bullet_id
+                ) {
+                    saw_draft_bullet = true;
+                }
+                if let Some(key) = flow_item_pdf_key(item)
+                    && let Some(&pdf_page) = layout.item_pages.get(&key)
+                {
+                    assert_eq!(
+                        page_idx, pdf_page,
+                        "item {key:?} placed on editor page {page_idx}, expected PDF page {pdf_page}"
+                    );
+                    verified_keys += 1;
+                }
+            }
+        }
+        assert!(
+            verified_keys >= 40,
+            "expected >= 40 matched PDF layout items, got {verified_keys}"
+        );
+        assert!(
+            saw_draft_bullet,
+            "empty draft bullet must remain visible and editable on its parent page"
+        );
+
+        // Verify Arabic RTL multi-page CV also achieves exact 1-to-1 item parity.
+        let mut ar_doc = starter_doc(CvLanguage::Arabic);
+        if let SectionKind::TimelineEntries { entries } = &mut ar_doc.body.sections[1].kind {
+            for role_idx in 0..7 {
+                entries.push(TimelineEntry {
+                    id: Uuid::new_v4(),
+                    origin_item_id: None,
+                    primary_heading: format!("شركة الأمن السحابي #{role_idx}"),
+                    secondary_heading: Some(format!("مهندس أمن سيبراني أول {role_idx}")),
+                    start_date: "يناير 2021".to_string(),
+                    end_date: Some("ديسمبر 2024".to_string()),
+                    is_current: false,
+                    bullets: (0..5)
+                        .map(|b_idx| {
+                            BulletItem::new(format!(
+                                "تصميم وتنفيذ منظومة رصد أمني موزعة #{role_idx}-{b_idx} تعالج ملايين الأحداث في الثانية عبر بيئات سحابية متعددة مع تقليص زمن الاستجابة."
+                            ))
+                        })
+                        .collect(),
+                    tags: Vec::new(),
+                    enabled: true,
+                });
+            }
+        }
+        let ar_preview = compiler
+            .render_preview_with_layout(&ar_doc.pii_header, &ar_doc.body, 10)
+            .expect("Arabic long CV compiles");
+        let ar_layout = ar_preview
+            .layout
+            .as_ref()
+            .expect("Typst provides exact Arabic layout");
+        assert!(ar_layout.page_count >= 2);
+        let ar_pages = partition_interactive_pages(&ar_doc, Some(ar_layout));
+        assert_eq!(ar_pages.len(), ar_layout.page_count);
+        for (page_idx, page) in ar_pages.iter().enumerate() {
+            for item in &page.items {
+                if let Some(key) = flow_item_pdf_key(item)
+                    && let Some(&pdf_page) = ar_layout.item_pages.get(&key)
+                {
+                    assert_eq!(
+                        page_idx, pdf_page,
+                        "Arabic item {key:?} placed on editor page {page_idx}, expected PDF page {pdf_page}"
+                    );
+                }
+            }
+        }
+
+        // Verify stale layout after section reorder gracefully falls back without losing items.
+        let mut reordered = long_doc.clone();
+        reordered.body.sections.reverse();
+        let fallback_pages = partition_interactive_pages(&reordered, Some(layout));
+        let expected_bullets: usize = reordered
+            .body
+            .sections
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| match &s.kind {
+                SectionKind::TimelineEntries { entries } => entries
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .map(|e| e.bullets.iter().filter(|b| b.enabled).count())
+                    .sum(),
+                SectionKind::SimpleBulletList { items } => {
+                    items.iter().filter(|b| b.enabled).count()
+                }
+                _ => 0,
+            })
+            .sum();
+        let placed_bullets: usize = fallback_pages
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .filter(|it| matches!(it, InteractiveFlowItem::Bullet { .. }))
+            .count();
+        assert_eq!(placed_bullets, expected_bullets);
     }
 }

@@ -272,7 +272,7 @@ pub fn normalize_country_code(raw: &str) -> Option<String> {
 }
 
 /// Which saved CV(s) the Job Discovery tab bases its search profiles on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CvSearchSource {
     /// Analyze a single saved CV (Master or Variation).
     Single(DocumentId),

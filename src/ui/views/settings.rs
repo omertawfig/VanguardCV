@@ -121,7 +121,7 @@ fn render_section_header(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(render_icon(icon, 16.0, theme.accent)),
+                        .child(render_icon(icon, 16.0, theme.accent_icon)),
                 )
                 .child(
                     div()
@@ -168,7 +168,7 @@ fn render_privacy_callout(inner_w: f32, text: &'static str, theme: &Theme) -> Di
         .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
             IconName::Shield,
             15.0,
-            theme.accent,
+            theme.accent_icon,
         )))
         .child(
             div()
@@ -279,7 +279,7 @@ fn render_theme_option_card(
         .bg(if selected { theme.hover } else { theme.input })
         .border_1()
         .border_color(if selected {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border_soft
         })
@@ -306,7 +306,7 @@ fn render_theme_option_card(
                         .child(render_icon(
                             icon,
                             18.0,
-                            if selected { theme.accent } else { theme.muted },
+                            if selected { theme.accent_icon } else { theme.muted },
                         )),
                 )
                 .child(
@@ -336,7 +336,7 @@ fn render_theme_option_card(
             el.child(
                 div()
                     .flex_shrink_0()
-                    .child(render_icon(IconName::Check, 16.0, theme.accent)),
+                    .child(render_icon(IconName::Check, 16.0, theme.accent_icon)),
             )
         })
 }
@@ -507,7 +507,7 @@ fn render_provider_card(
         .bg(if selected { theme.hover } else { theme.input })
         .border_1()
         .border_color(if selected {
-            theme.accent
+            theme.accent_border
         } else {
             theme.border_soft
         })
@@ -553,7 +553,7 @@ fn render_provider_card(
             el.child(div().flex_shrink_0().pt(px(2.0)).child(render_icon(
                 IconName::Check,
                 16.0,
-                theme.accent,
+                theme.accent_icon,
             )))
         })
 }
@@ -1295,7 +1295,7 @@ fn render_models_panel(
                                                 })
                                                 .border_1()
                                                 .border_color(if is_selected {
-                                                    theme.accent
+                                                    theme.accent_border
                                                 } else {
                                                     theme.border_soft
                                                 })
@@ -1354,21 +1354,13 @@ fn render_models_panel(
                                                                     ctx_badge,
                                                                     |row, badge| {
                                                                         row.child(
-                                                                            div()
-                                                                                .px(px(6.0))
-                                                                                .py(px(1.5))
-                                                                                .rounded(px(4.0))
-                                                                                .bg(theme.surface)
-                                                                                .border_1()
-                                                                                .border_color(
-                                                                                    theme
-                                                                                        .border_soft,
-                                                                                )
-                                                                                .text_size(px(11.0))
-                                                                                .text_color(
-                                                                                    theme.secondary,
-                                                                                )
-                                                                                .child(badge),
+                                                                            render_pill_badge(
+                                                                                badge,
+                                                                                BadgeShape::Tag,
+                                                                                theme.surface,
+                                                                                theme.secondary,
+                                                                                theme.border_soft,
+                                                                            ),
                                                                         )
                                                                     },
                                                                 ),
@@ -1388,7 +1380,7 @@ fn render_models_panel(
                                                         render_icon(
                                                             IconName::Check,
                                                             16.0,
-                                                            theme.accent,
+                                                            theme.accent_icon,
                                                         ),
                                                     ))
                                                 })
@@ -1490,20 +1482,20 @@ fn render_updates_card(
             "Checking…",
             theme.accent_soft,
             theme.accent_text,
-            theme.accent,
+            theme.accent_border,
         ),
         UpdateStatus::UpToDate => ("Up to date", theme.add_bg, theme.add_text, theme.add_text),
         UpdateStatus::Available => (
             "Update available",
             theme.accent_soft,
             theme.accent_text,
-            theme.accent,
+            theme.accent_border,
         ),
         UpdateStatus::Downloading => (
             "Downloading…",
             theme.accent_soft,
             theme.accent_text,
-            theme.accent,
+            theme.accent_border,
         ),
         UpdateStatus::ReadyToInstall => (
             "Ready to install",
@@ -1515,7 +1507,7 @@ fn render_updates_card(
             "Installing…",
             theme.accent_soft,
             theme.accent_text,
-            theme.accent,
+            theme.accent_border,
         ),
         UpdateStatus::Error(_) => ("Error", theme.del_bg, theme.del_text, theme.del_text),
     };
@@ -2167,7 +2159,7 @@ fn render_data_card(
                                                 .border_color(theme.border_soft)
                                                 .text_size(px(11.0))
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(theme.accent)
+                                                .text_color(theme.accent_text)
                                                 .child(format!("v{}", snap.version)),
                                         )
                                         .child(

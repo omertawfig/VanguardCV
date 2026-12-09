@@ -12,9 +12,9 @@ use crate::ui::views::import_modal::render_import_cv_modal;
 use crate::ui::workspace::{Dialog, WorkspaceView};
 
 use self::content::{
-    render_add_section_modal, render_confirm_delete_section_modal, render_edit_bullet_modal,
-    render_edit_category_modal, render_edit_entry_modal, render_edit_summary_modal,
-    render_rename_section_modal, render_rewrite_bullet_modal,
+    render_add_section_modal, render_ai_prompt_edit_modal, render_confirm_delete_section_modal,
+    render_edit_bullet_modal, render_edit_category_modal, render_edit_entry_modal,
+    render_edit_summary_modal, render_rename_section_modal, render_rewrite_bullet_modal,
 };
 use self::document::{
     render_compare_modal, render_confirm_delete_cv_modal, render_confirm_reset_app_modal,
@@ -77,6 +77,7 @@ pub fn render_modal_overlay(
             section_id,
             bullet_id,
         } => render_rewrite_bullet_modal(workspace, *section_id, *bullet_id, theme, cx),
+        Dialog::AiPromptEdit { scope } => render_ai_prompt_edit_modal(workspace, scope, theme, cx),
     };
 
     Some(

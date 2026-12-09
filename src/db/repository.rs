@@ -49,10 +49,10 @@ impl SqliteRepository {
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating database directory {:?}", parent))?;
+                .with_context(|| format!("creating database directory {parent:?}"))?;
         }
         let conn = Connection::open(path)
-            .with_context(|| format!("opening SQLite database at {:?}", path))?;
+            .with_context(|| format!("opening SQLite database at {path:?}"))?;
         Self::configure_and_migrate(conn, Some(path.to_path_buf()))
     }
 
@@ -118,7 +118,7 @@ impl SqliteRepository {
 fn parse_dt(s: &str) -> Result<chrono::DateTime<Utc>> {
     chrono::DateTime::parse_from_rfc3339(s)
         .map(|dt| dt.with_timezone(&Utc))
-        .with_context(|| format!("parsing datetime string {:?}", s))
+        .with_context(|| format!("parsing datetime string {s:?}"))
 }
 
 /// Raw columns selected by `list_roots` and `list_children`.
@@ -197,7 +197,7 @@ fn read_doc_row(conn: &Connection, id: DocumentId) -> Result<CvDocument> {
             },
         )
         .optional()?
-        .ok_or_else(|| anyhow!("CV document {} not found", id))?;
+        .ok_or_else(|| anyhow!("CV document {id} not found"))?;
 
     row_to_doc(&row)
 }
@@ -534,18 +534,14 @@ impl crate::contracts::CvRepository for SqliteRepository {
                 |r| r.get(0),
             )?;
             if child_count > 0 {
-                bail!(
-                    "cannot delete Root CV {}: it still has {} child variation(s)",
-                    id,
-                    child_count
-                );
+                bail!("cannot delete Root CV {id}: it still has {child_count} child variation(s)");
             }
             let n = conn.execute(
                 "DELETE FROM cv_documents WHERE id = ?1",
                 params![id.to_string()],
             )?;
             if n == 0 {
-                bail!("CV document {} not found", id);
+                bail!("CV document {id} not found");
             }
             Ok(())
         })
@@ -715,7 +711,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
             };
 
             let found = found
-                .ok_or_else(|| anyhow!("item {} not found in child CV {}", item_id, child_id))?;
+                .ok_or_else(|| anyhow!("item {item_id} not found in child CV {child_id}"))?;
 
             let mut link_child_origin = false;
             let mut bullet_origin_links: Vec<(ItemId, ItemId)> = Vec::new();
@@ -1242,7 +1238,7 @@ impl crate::contracts::CvRepository for SqliteRepository {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?
-                .ok_or_else(|| anyhow!("snapshot {} not found", snapshot_id))?;
+                .ok_or_else(|| anyhow!("snapshot {snapshot_id} not found"))?;
 
             let cv_id: DocumentId = Uuid::parse_str(&cv_id_str)?;
             let restored_body: SanitizedCvBody = serde_json::from_str(&body_json)?;
@@ -1355,14 +1351,14 @@ impl crate::contracts::CvRepository for SqliteRepository {
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating backup directory {:?}", parent))?;
+                .with_context(|| format!("creating backup directory {parent:?}"))?;
         }
 
         // Use SQLite Online Backup API so backing up works for both file-backed
         // and in-memory databases and overwrites an existing target safely.
         self.with_conn(|conn| {
             let mut dst = Connection::open(path)
-                .with_context(|| format!("opening backup destination {:?}", path))?;
+                .with_context(|| format!("opening backup destination {path:?}"))?;
             let backup = rusqlite::backup::Backup::new(conn, &mut dst)
                 .context("initializing SQLite backup")?;
             backup

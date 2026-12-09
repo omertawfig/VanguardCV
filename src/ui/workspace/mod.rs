@@ -24,12 +24,14 @@ use tokio::sync::mpsc::unbounded_channel;
 use uuid::Uuid;
 
 use crate::contracts::{
-    AiConfig, AiEvent, AiProposal, AiProviderKind, AtsScore, BulletItem, CHATGPT_API_BASE_URL,
-    CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, ContactFieldKey, CustomHeaderField, CvDocument,
-    CvLanguage, CvSection, DEFAULT_CHATGPT_MODEL, DEFAULT_GEMINI_MODEL, DocumentId,
-    GEMINI_API_BASE_URL, GEMINI_API_KEY_URL, InlineRewriteRequest, ItemId, JobContext, ModelInfo,
-    PiiContactHeader, RenderedPage, SanitizedCvBody, SectionKind, Services, SkillCategoryItem,
-    SkillManifest, SnapshotSummary, SocialLink, TimelineEntry, VariationRequest, settings_keys,
+    AiConfig, AiEditScope, AiEvent, AiProposal, AiProviderKind, AtsScore, BulletItem,
+    CHATGPT_API_BASE_URL, CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, ContactFieldKey,
+    CustomHeaderField, CvDocument, CvLanguage, CvSection, DEFAULT_CHATGPT_MODEL,
+    DEFAULT_GEMINI_MODEL, DocumentId, GEMINI_API_BASE_URL, GEMINI_API_KEY_URL,
+    InlineRewriteRequest, ItemId, JobContext, ModelInfo, PdfFlowItemKey, PdfPageLayout,
+    PiiContactHeader, RenderedPage,
+    SanitizedCvBody, ScopedAiEditRequest, SectionKind, Services, SkillCategoryItem, SkillManifest,
+    SnapshotSummary, SocialLink, TimelineEntry, VariationRequest, settings_keys,
 };
 use crate::credentials;
 use crate::db::archive;
@@ -171,6 +173,9 @@ pub enum Dialog {
     RewriteBullet {
         section_id: ItemId,
         bullet_id: ItemId,
+    },
+    AiPromptEdit {
+        scope: AiEditScope,
     },
 }
 
@@ -555,6 +560,15 @@ pub(super) struct CachedPayloadPreview {
     pub redaction_count: usize,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct CachedInteractivePages {
+    pub doc_id: DocumentId,
+    pub doc_version: u32,
+    pub updated_at_nanos: i64,
+    pub layout_revision: Option<u64>,
+    pub pages: std::rc::Rc<Vec<InteractivePage>>,
+}
+
 pub struct WorkspaceView {
     pub focus_handle: FocusHandle,
     pub services: Services,
@@ -602,6 +616,9 @@ pub struct WorkspaceView {
     pub active_drag_height: Option<f32>,
     pub last_drag_swap_at: Option<std::time::Instant>,
     pub rendered_images: Vec<Arc<RenderImage>>,
+    pub rendered_doc_id: Option<DocumentId>,
+    pub rendered_page_layout: Option<PdfPageLayout>,
+    pub rendered_layout_revision: u64,
     pub preview_error: Option<String>,
     pub is_rendering_pdf: bool,
     pub is_exporting: bool,
@@ -609,6 +626,7 @@ pub struct WorkspaceView {
     pub save_generation: u64,
     pub pdf_render_generation: u64,
     pub(super) payload_preview_cache: RefCell<Option<CachedPayloadPreview>>,
+    pub(super) interactive_pages_cache: RefCell<Option<CachedInteractivePages>>,
 
     // Form inputs
     pub master_title_input: Entity<TextInput>,
@@ -629,6 +647,8 @@ pub struct WorkspaceView {
     pub proposal_edit_input: Entity<TextInput>,
     pub rewrite_instruction_input: Entity<TextInput>,
     pub rewrite_selected_skills: HashSet<String>,
+    pub ai_prompt_create_variation: bool,
+    pub ai_prompt_variation_title_input: Entity<TextInput>,
     pub cat_label_input: Entity<TextInput>,
     pub cat_items_input: Entity<TextInput>,
     pub cat_separator: String,
@@ -811,6 +831,10 @@ impl WorkspaceView {
             TextInput::new(cx).with_multiline(true).with_placeholder(
                 "Optional instruction, e.g., Quantify impact and tighten to one line…",
             )
+        });
+        let ai_prompt_variation_title_input = cx.new(|cx| {
+            TextInput::new(cx)
+                .with_placeholder("Optional variation name (leave blank to auto-name)")
         });
         let cat_label_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("e.g., Programming Languages"));
@@ -996,6 +1020,9 @@ impl WorkspaceView {
             active_drag_height: None,
             last_drag_swap_at: None,
             rendered_images: Vec::new(),
+            rendered_doc_id: None,
+            rendered_page_layout: None,
+            rendered_layout_revision: 0,
             preview_error: None,
             is_rendering_pdf: false,
             is_exporting: false,
@@ -1003,6 +1030,7 @@ impl WorkspaceView {
             save_generation: 0,
             pdf_render_generation: 0,
             payload_preview_cache: RefCell::new(None),
+            interactive_pages_cache: RefCell::new(None),
             master_title_input,
             new_master_language: CvLanguage::English,
             variation_company_input,
@@ -1021,6 +1049,8 @@ impl WorkspaceView {
             proposal_edit_input,
             rewrite_instruction_input,
             rewrite_selected_skills: HashSet::new(),
+            ai_prompt_create_variation: false,
+            ai_prompt_variation_title_input,
             cat_label_input,
             cat_items_input,
             cat_separator: ", ".to_string(),
@@ -1109,6 +1139,9 @@ impl WorkspaceView {
 
         if view.is_ai_configured() {
             view.fetch_available_models(false, cx);
+        }
+        if view.active_doc_id.is_some() {
+            view.trigger_pdf_preview_render(cx);
         }
         view.bootstrap_default_cv_job_search(cx);
         view.schedule_startup_update_check(cx);
@@ -1336,7 +1369,9 @@ impl Drop for WorkspaceView {
         if let Some((_, abort_handle)) = self.active_job_search_task.take() {
             abort_handle.abort();
         }
-        let _ = self.debounced_saver.flush();
+        if let Err(err) = self.debounced_saver.flush() {
+            tracing::error!("Failed to flush pending edits on workspace drop: {err}");
+        }
     }
 }
 
@@ -1351,10 +1386,12 @@ mod documents;
 mod editor_actions;
 mod import_actions;
 mod jobs_actions;
+pub mod placeholders;
 mod preview_edit;
 pub use preview_edit::{
-    InteractivePaperMetrics, PreviewEditTarget, PreviewMode, compute_interactive_paper_metrics,
-    compute_split_preview_pane_width,
+    InteractiveFlowItem, InteractivePage, InteractivePaperMetrics, PreviewEditTarget, PreviewMode,
+    compute_interactive_paper_metrics, compute_split_preview_pane_width,
+    partition_interactive_pages,
 };
 mod render;
 pub use render::{

@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::contracts::{ItemId, SectionKind};
+use crate::contracts::{AiEditScope, ItemId, SectionKind};
 use crate::ui::components::ui::{
     ButtonVariant, IconName, render_button, render_icon, render_input_box,
     render_multiline_input_box, render_selectable_pill, render_toggle,
@@ -859,7 +859,7 @@ pub(super) fn render_rewrite_bullet_modal(
                 .child(div().flex_shrink_0().child(render_icon(
                     IconName::Lock,
                     13.0,
-                    theme.accent,
+                    theme.accent_icon,
                 )))
                 .child(
                     div()
@@ -908,6 +908,464 @@ pub(super) fn render_rewrite_bullet_modal(
         workspace,
         "Rewrite achievement with AI",
         Some("Choose which SKILL.md rules and optional guidance to apply to this bullet."),
+        true,
+        theme,
+        cx,
+        body,
+    )
+}
+
+pub(super) fn render_ai_prompt_edit_modal(
+    workspace: &WorkspaceView,
+    scope: &AiEditScope,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let doc = workspace.active_document();
+    let is_rtl = workspace.active_doc_is_rtl();
+    let is_master = doc.map(|d| d.parent_id.is_none()).unwrap_or(false);
+    let enabled_skills: Vec<_> = workspace
+        .services
+        .skills
+        .list()
+        .into_iter()
+        .filter(|s| s.enabled)
+        .collect();
+    let selected_count = workspace.rewrite_selected_skills.len();
+
+    let (modal_title, modal_desc, scope_eyebrow, scope_heading, scope_meta) = match scope {
+        AiEditScope::WholeCv => {
+            let cv_title = doc
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| "Active CV".to_string());
+            let sec_count = doc
+                .map(|d| d.body.sections.iter().filter(|s| s.enabled).count())
+                .unwrap_or(0);
+            (
+                "Edit CV with AI",
+                "Apply a custom prompt across your whole CV directly, or branch a new variation first.",
+                "TARGET CV",
+                cv_title,
+                format!(
+                    "{sec_count} active {} · {}",
+                    if sec_count == 1 { "section" } else { "sections" },
+                    if is_master { "Master CV" } else { "Variation" }
+                ),
+            )
+        }
+        AiEditScope::Section { section_id } => {
+            let sec = doc.and_then(|d| d.body.section(*section_id));
+            let title = sec
+                .map(|s| s.title.clone())
+                .unwrap_or_else(|| "Selected section".to_string());
+            let detail = sec
+                .map(|s| match &s.kind {
+                    SectionKind::Summary { .. } => "Summary paragraph".to_string(),
+                    SectionKind::TimelineEntries { entries } => {
+                        let bullets: usize = entries.iter().map(|e| e.bullets.len()).sum();
+                        format!("{} entries · {bullets} achievements", entries.len())
+                    }
+                    SectionKind::CategorizedInlineList { categories } => {
+                        format!("{} skill categories", categories.len())
+                    }
+                    SectionKind::SimpleBulletList { items } => {
+                        format!("{} items", items.len())
+                    }
+                })
+                .unwrap_or_default();
+            (
+                "Improve section with AI",
+                "Run AI across this entire section. Every proposed change appears inline for your approval.",
+                "TARGET SECTION",
+                title,
+                detail,
+            )
+        }
+        AiEditScope::Entry {
+            section_id,
+            entry_id,
+        } => {
+            let sec = doc.and_then(|d| d.body.section(*section_id));
+            let entry = sec.and_then(|s| match &s.kind {
+                SectionKind::TimelineEntries { entries } => {
+                    entries.iter().find(|e| e.id == *entry_id)
+                }
+                _ => None,
+            });
+            let heading = entry
+                .map(|e| match e.secondary_heading.as_deref() {
+                    Some(role) if !role.trim().is_empty() => {
+                        format!("{} — {}", e.primary_heading, role.trim())
+                    }
+                    _ => e.primary_heading.clone(),
+                })
+                .unwrap_or_else(|| "Selected entry".to_string());
+            let detail = entry
+                .map(|e| {
+                    let count = e.bullets.len();
+                    format!(
+                        "{count} {}",
+                        if count == 1 {
+                            "achievement"
+                        } else {
+                            "achievements"
+                        }
+                    )
+                })
+                .unwrap_or_default();
+            (
+                "Improve role with AI",
+                "Run AI across this entire timeline entry and all of its achievements.",
+                "TARGET ROLE / ENTRY",
+                heading,
+                detail,
+            )
+        }
+    };
+
+    let is_whole_cv = matches!(scope, AiEditScope::WholeCv);
+    let create_var = workspace.ai_prompt_create_variation;
+
+    let presets: [(&'static str, &'static str, &'static str, Option<&'static str>); 4] = [
+        (
+            "preset-compress-1p",
+            "Compress to 1 page",
+            "Compress this CV to fit cleanly on 1 A4 page by tightening verbose bullets and hiding redundant or low-impact items while preserving all facts and key metrics.",
+            Some("page_compressor"),
+        ),
+        (
+            "preset-executive-tone",
+            "Executive tone",
+            "Shift the overall tone across the summary and bullets to concise, senior executive language emphasizing ownership, architecture, and measurable outcomes.",
+            None,
+        ),
+        (
+            "preset-tighten-impact",
+            "Tighten & quantify",
+            "Make bullets sharper and more impact-focused using action-result structure without inventing any new numbers or claims.",
+            None,
+        ),
+        (
+            "preset-polish-clarity",
+            "Grammar & clarity",
+            "Polish grammar, phrasing consistency, and readability across the entire CV while keeping structure and facts intact.",
+            None,
+        ),
+    ];
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        // Target preview box
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(12.0))
+                .rounded(px(6.0))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(
+                    div()
+                        .when(is_rtl, |d| d.text_right())
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted)
+                        .child(scope_eyebrow),
+                )
+                .child(
+                    div()
+                        .when(is_rtl, |d| d.text_right())
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(scope_heading),
+                )
+                .when(!scope_meta.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .when(is_rtl, |d| d.text_right())
+                            .text_size(px(12.0))
+                            .text_color(theme.secondary)
+                            .child(scope_meta),
+                    )
+                }),
+        )
+        // Quick presets for Whole-CV editing
+        .when(is_whole_cv, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("Quick prompts"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(presets.into_iter().map(
+                                |(id, label, prompt_text, skill_opt)| {
+                                    render_selectable_pill(
+                                        id,
+                                        label,
+                                        Some(IconName::Sparkles),
+                                        false,
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.apply_ai_prompt_preset(
+                                                prompt_text,
+                                                skill_opt,
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                },
+                            )),
+                    ),
+            )
+        })
+        // Prompt textarea
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .when(is_rtl, |d| d.text_right())
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(if is_whole_cv {
+                            "What should AI change?"
+                        } else {
+                            "Custom instruction (optional)"
+                        }),
+                )
+                .child(render_multiline_input_box(
+                    workspace.rewrite_instruction_input.clone(),
+                    104.0,
+                    theme,
+                    cx,
+                )),
+        )
+        // Skill picker
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child("Skills to apply"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.muted)
+                                .child(if selected_count == 0 {
+                                    "None selected · prompt only".to_string()
+                                } else {
+                                    format!(
+                                        "{selected_count} {} active",
+                                        if selected_count == 1 {
+                                            "skill"
+                                        } else {
+                                            "skills"
+                                        }
+                                    )
+                                }),
+                        ),
+                )
+                .when(enabled_skills.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(6.0))
+                            .bg(theme.input)
+                            .text_size(px(12.0))
+                            .text_color(theme.muted)
+                            .child("No enabled AI skills found. Enable or create skills in the AI skills tab, or run with your prompt alone."),
+                    )
+                })
+                .when(!enabled_skills.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .children(enabled_skills.iter().map(|skill| {
+                                let skill_id = skill.id.clone();
+                                let is_selected =
+                                    workspace.rewrite_selected_skills.contains(&skill.id);
+                                render_selectable_pill(
+                                    format!("ai-prompt-skill-{}", skill.id),
+                                    skill.name.clone(),
+                                    Some(if is_selected {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Sparkles
+                                    }),
+                                    is_selected,
+                                    theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.toggle_rewrite_skill(&skill_id);
+                                        cx.notify();
+                                    }),
+                                )
+                            })),
+                    )
+                }),
+        )
+        // Optional variation toggle (default OFF = edit active CV directly!)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .p(px(12.0))
+                .rounded(px(6.0))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Create a new variation first"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.muted)
+                                        .child(if create_var {
+                                            "Branches a copy of this CV before applying AI proposals."
+                                        } else {
+                                            "Off — proposals apply directly to this CV after your review."
+                                        }),
+                                ),
+                        )
+                        .child(render_toggle(
+                            "ai-prompt-create-variation-toggle",
+                            create_var,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_prompt_create_variation = !this.ai_prompt_create_variation;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .when(create_var, |el| {
+                    el.child(render_input_box(
+                        workspace.ai_prompt_variation_title_input.clone(),
+                        34.0,
+                        theme,
+                        cx,
+                    ))
+                }),
+        )
+        // Privacy & safety reminder
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(div().flex_shrink_0().child(render_icon(
+                    IconName::Lock,
+                    13.0,
+                    theme.accent_icon,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .text_color(theme.secondary)
+                        .child("Zero-trust PII air-gap active · Changes appear inline for approval with an automatic pre-AI snapshot."),
+                ),
+        )
+        // Footer buttons
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(6.0))
+                .child(render_button(
+                    "cancel-ai-prompt-btn",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_dialog();
+                        cx.notify();
+                    }),
+                ))
+                .child(render_button(
+                    "submit-ai-prompt-btn",
+                    if create_var {
+                        "Create variation & run AI"
+                    } else {
+                        "Run AI"
+                    },
+                    Some(IconName::Sparkles),
+                    ButtonVariant::Primary,
+                    workspace.ai_state.is_running,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.submit_ai_prompt_dialog(cx);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    modal_frame(
+        workspace,
+        modal_title,
+        Some(modal_desc),
         true,
         theme,
         cx,

@@ -33,7 +33,7 @@ pub(super) fn render_edit_skill_modal(
                     .bg(theme.input)
                     .border_1()
                     .border_color(theme.border_soft)
-                    .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(IconName::Shield, 14.0, theme.accent)))
+                    .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(IconName::Shield, 14.0, theme.accent_icon)))
                     .child(
                         div()
                             .flex_1()

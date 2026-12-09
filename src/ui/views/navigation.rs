@@ -6,7 +6,7 @@ use gpui::*;
 use crate::ui::components::ui::{
     IconName, el_id, render_brand_logo_badge, render_icon, tooltip_view,
 };
-use crate::ui::theme::{RADIUS_MD, TEXT_XS, Theme};
+use crate::ui::theme::{RADIUS_MD, TEXT_SM, TEXT_XS, Theme};
 use crate::ui::workspace::{WorkspaceView, WorkspaceViewPage};
 use crate::updater::UpdateStatus;
 
@@ -60,7 +60,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                     .gap(if is_compact { px(8.0) } else { px(10.0) })
                     .px(px(4.0))
                     .py(px(4.0))
-                    .rounded(px(7.0))
+                    .rounded(px(RADIUS_MD))
                     .hover(|s| s.bg(theme.hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_to(WorkspaceViewPage::Library, cx);
@@ -214,8 +214,8 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                     .rounded(px(RADIUS_MD))
                                     .bg(theme.accent_soft)
                                     .border_1()
-                                    .border_color(theme.accent)
-                                    .hover(|s| s.border_color(theme.accent_hover))
+                                    .border_color(theme.accent_border)
+                                    .hover(|s| s.border_color(theme.focus_ring))
                                     .text_size(px(TEXT_XS))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.accent_text)
@@ -223,7 +223,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                         this.navigate_to(WorkspaceViewPage::Editor, cx);
                                         cx.notify();
                                     }))
-                                    .child(render_icon(IconName::Sparkles, 12.0, theme.accent))
+                                    .child(render_icon(IconName::Sparkles, 12.0, theme.accent_icon))
                                     .child(format!(
                                         "{pending_proposals} AI {} to review",
                                         if pending_proposals == 1 {
@@ -245,11 +245,11 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                     .rounded(px(RADIUS_MD))
                                     .bg(theme.accent_soft)
                                     .border_1()
-                                    .border_color(theme.accent)
+                                    .border_color(theme.accent_border)
                                     .text_size(px(TEXT_XS))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.accent_text)
-                                    .child(render_icon(IconName::Sparkles, 12.0, theme.accent))
+                                    .child(render_icon(IconName::Sparkles, 12.0, theme.accent_icon))
                                     .child("AI tailoring running…"),
                             )
                         }),
@@ -305,7 +305,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                     .child(div().flex_shrink_0().child(render_icon(
                                         IconName::Lock,
                                         14.0,
-                                        theme.accent,
+                                        theme.accent_icon,
                                     )))
                                     .child(
                                         div()
@@ -437,11 +437,11 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                         .cursor_pointer()
                         .w(px(36.0))
                         .h(px(36.0))
-                        .rounded(px(7.0))
+                        .rounded(px(RADIUS_MD))
                         .bg(theme.accent_soft)
                         .border_1()
-                        .border_color(theme.accent)
-                        .hover(|s| s.border_color(theme.accent_hover))
+                        .border_color(theme.accent_border)
+                        .hover(|s| s.border_color(theme.focus_ring))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -452,7 +452,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                 cx.notify();
                             }
                         }))
-                        .child(render_icon(IconName::Sparkles, 15.0, theme.accent)),
+                        .child(render_icon(IconName::Sparkles, 15.0, theme.accent_icon)),
                 )
             })
             .child(div().flex_1())
@@ -476,7 +476,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                     .cursor_pointer()
                     .w(px(36.0))
                     .h(px(36.0))
-                    .rounded(px(7.0))
+                    .rounded(px(RADIUS_MD))
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
@@ -492,7 +492,7 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                         this.open_payload_dialog();
                         cx.notify();
                     }))
-                    .child(render_icon(IconName::Lock, 15.0, theme.accent)),
+                    .child(render_icon(IconName::Lock, 15.0, theme.accent_icon)),
             );
 
         if anim_gen > 0 {
@@ -584,7 +584,7 @@ fn render_sidebar_toggle_button(
         .flex_shrink_0()
         .w(px(btn_size))
         .h(px(btn_size))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_MD))
         .flex()
         .items_center()
         .justify_center()
@@ -612,7 +612,7 @@ fn render_rail_nav_icon(
         .cursor_pointer()
         .w(px(36.0))
         .h(px(36.0))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_MD))
         .flex()
         .items_center()
         .justify_center()
@@ -629,7 +629,7 @@ fn render_rail_nav_icon(
             icon,
             16.0,
             if is_active {
-                theme.accent
+                theme.accent_icon
             } else {
                 theme.secondary
             },
@@ -670,7 +670,7 @@ fn render_nav_item(
                     icon,
                     15.0,
                     if is_active {
-                        theme.accent
+                        theme.accent_icon
                     } else {
                         theme.secondary
                     },
@@ -735,7 +735,7 @@ fn render_sidebar_update_notice(
                 .rounded(px(RADIUS_MD))
                 .bg(theme.accent_soft)
                 .border_1()
-                .border_color(theme.accent)
+                .border_color(theme.accent_border)
                 .child(
                     div()
                         .flex()
@@ -744,13 +744,13 @@ fn render_sidebar_update_notice(
                         .child(div().flex_shrink_0().child(render_icon(
                             IconName::Download,
                             13.0,
-                            theme.accent,
+                            theme.accent_icon,
                         )))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.5))
+                                .text_size(px(TEXT_SM))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.accent_text)
                                 .child(format!("Update {version_label} available")),
@@ -819,7 +819,7 @@ fn render_sidebar_update_notice(
             .rounded(px(RADIUS_MD))
             .bg(theme.accent_soft)
             .border_1()
-            .border_color(theme.accent)
+            .border_color(theme.accent_border)
             .child(
                 div()
                     .flex()
@@ -828,13 +828,13 @@ fn render_sidebar_update_notice(
                     .child(div().flex_shrink_0().child(render_icon(
                         IconName::Download,
                         13.0,
-                        theme.accent,
+                        theme.accent_icon,
                     )))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.5))
+                            .text_size(px(TEXT_SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.accent_text)
                             .child(format!("Downloading {version_label}…")),
@@ -842,7 +842,7 @@ fn render_sidebar_update_notice(
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(TEXT_XS))
                     .text_color(theme.secondary)
                     .child(if workspace.update_install_after_download {
                         "Will install once verified"
@@ -882,7 +882,7 @@ fn render_sidebar_update_notice(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(11.5))
+                            .text_size(px(TEXT_SM))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.add_text)
                             .child(format!("Install update {version_label}")),
@@ -890,7 +890,7 @@ fn render_sidebar_update_notice(
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(TEXT_XS))
                     .text_color(theme.secondary)
                     .child(if workspace.auto_update_enabled {
                         "Click to install · or on close"
@@ -919,7 +919,7 @@ fn render_sidebar_update_notice(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(11.5))
+                    .text_size(px(TEXT_SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.add_text)
                     .child(format!("Installing {version_label}…")),
@@ -965,7 +965,7 @@ fn render_rail_update_button(
         .id("rail-update-pill")
         .w(px(36.0))
         .h(px(36.0))
-        .rounded(px(7.0))
+        .rounded(px(RADIUS_MD))
         .bg(if is_ready {
             theme.add_bg
         } else {
@@ -975,7 +975,7 @@ fn render_rail_update_button(
         .border_color(if is_ready {
             theme.add_text
         } else {
-            theme.accent
+            theme.accent_border
         })
         .flex()
         .items_center()
@@ -987,7 +987,7 @@ fn render_rail_update_button(
             if is_ready {
                 theme.add_text
             } else {
-                theme.accent
+                theme.accent_icon
             },
         ));
 
