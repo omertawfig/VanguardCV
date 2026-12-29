@@ -464,7 +464,6 @@ pub fn render_jobs_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceVie
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_controls_card(
     workspace: &WorkspaceView,
     resolved_source: Option<&CvSearchSource>,
@@ -1927,7 +1926,6 @@ fn render_results_section(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_job_card(
     idx: usize,
     job: &JobListing,

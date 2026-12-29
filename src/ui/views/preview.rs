@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::contracts::{
-    AiEditScope, ContactFieldKey, CvDocument, CvLanguage, CvSection, SectionKind,
+    AiEditScope, ContactFieldKey, CvDocument, CvLanguage, CvSection, ItemId, SectionKind,
     SkillCategoryItem, TimelineEntry,
 };
 use crate::ui::components::ui::{
@@ -12,8 +14,10 @@ use crate::ui::components::ui::{
 };
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{RADIUS_SM, Theme};
+use crate::ui::views::editor::render_ai_review_panels;
 use crate::ui::workspace::{
-    InteractiveFlowItem, PreviewEditTarget, PreviewMode, WorkspaceView, WorkspaceViewPage,
+    DragAxis, EditorDragKind, EditorDragPayload, EmptyDragGhostView, InteractiveFlowItem,
+    PreferredEditMode, PreviewEditTarget, PreviewMode, WorkspaceView, WorkspaceViewPage,
     compute_interactive_paper_metrics,
 };
 
@@ -50,10 +54,15 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
             ));
     };
     let zoom = workspace.preview_zoom;
-    let preview_mode = workspace.preview_mode;
+    let edit_mode = workspace.preferred_edit_mode;
+    let is_pdf_only = edit_mode == PreferredEditMode::PdfEditorOnly;
+    let can_edit_on_page = edit_mode.allows_on_page_editing();
+    let preview_mode = edit_mode.coerce_preview_mode(workspace.preview_mode);
     let page_count = workspace.rendered_page_count_for(doc.id);
     let is_rendering = workspace.is_rendering_pdf;
-    let is_exporting = workspace.is_exporting;
+    let is_child = doc.parent_id.is_some();
+    let parent = doc.parent_id.and_then(|pid| workspace.find_document(pid));
+    let ai_running = workspace.ai_state.is_running;
     let pad_x = workspace.page_padding_x();
     let container_w = workspace.content_width().min(1248.0);
     let avail_paper_w = (container_w - f32::from(pad_x) * 2.0 - 48.0).clamp(280.0, 1120.0);
@@ -75,12 +84,149 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 .flex()
                 .w_full()
                 .min_w_0()
-                .when(workspace.content_width() < 640.0, |el| el.flex_col())
-                .when(workspace.content_width() >= 640.0, |el| {
+                .when(is_pdf_only || workspace.content_width() < 640.0, |el| {
+                    el.flex_col()
+                })
+                .when(!is_pdf_only && workspace.content_width() >= 640.0, |el| {
                     el.flex_row().items_start().justify_between()
                 })
                 .gap(px(12.0))
-                .child(
+                .child(if is_pdf_only {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        // Metadata & language row + quiet Close CV on right
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.muted)
+                                        .child(render_icon(
+                                            if is_child {
+                                                IconName::Branch
+                                            } else {
+                                                IconName::Shield
+                                            },
+                                            13.0,
+                                            if is_child {
+                                                theme.accent_icon
+                                            } else {
+                                                theme.secondary
+                                            },
+                                        ))
+                                        .child(if is_child {
+                                            "Tailored variation"
+                                        } else {
+                                            "Master CV"
+                                        })
+                                        .child("·")
+                                        .child(format!("{} sections", doc.body.sections.len()))
+                                        .when(!is_child, |el| {
+                                            el.child(render_pill_badge(
+                                                "Snapshot-safe",
+                                                BadgeShape::Tag,
+                                                theme.accent_soft,
+                                                theme.accent_text,
+                                                theme.accent_border,
+                                            ))
+                                        })
+                                        .child(div().ml(px(4.0)).child(render_segmented_switch(
+                                            [
+                                                SegmentedOption::new(
+                                                    "preview-lang-en",
+                                                    "EN",
+                                                    CvLanguage::English,
+                                                ),
+                                                SegmentedOption::new(
+                                                    "preview-lang-ar",
+                                                    "عربي",
+                                                    CvLanguage::Arabic,
+                                                ),
+                                            ],
+                                            doc.body.language,
+                                            SegmentedSize::ExtraSmall,
+                                            theme,
+                                            cx,
+                                            |this, lang, _, cx| {
+                                                this.set_active_document_language(lang, cx);
+                                                cx.notify();
+                                            },
+                                        ))),
+                                )
+                                .child(render_button(
+                                    "preview-close-cv-btn",
+                                    "Close CV",
+                                    Some(IconName::Close),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.close_active_document(cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        // Title + inline rename action directly beside title
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .w_full()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text)
+                                        .truncate()
+                                        .child(doc.title.clone()),
+                                )
+                                .child(div().flex_shrink_0().child(render_icon_button(
+                                    "preview-rename-cv-btn",
+                                    IconName::Edit,
+                                    "Rename CV",
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.commit_preview_inline_edit(cx);
+                                        this.open_rename_dialog(cx);
+                                        cx.notify();
+                                    }),
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(theme.secondary)
+                                .child(if is_child {
+                                    format!(
+                                        "Based on {}. Your master stays unchanged.",
+                                        parent.map(|p| p.title.as_str()).unwrap_or("Master CV")
+                                    )
+                                } else {
+                                    "Edit directly on the page, drag handles to reorder fields, or branch a job variation."
+                                        .to_string()
+                                }),
+                        )
+                } else {
                     div()
                         .when(workspace.content_width() >= 640.0, |el| el.flex_1())
                         .min_w_0()
@@ -89,81 +235,64 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(24.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.text)
-                                .child("PDF preview"),
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text)
+                                        .child("PDF preview"),
+                                )
+                                .child(render_segmented_switch(
+                                    [
+                                        SegmentedOption::new(
+                                            "preview-lang-en",
+                                            "EN",
+                                            CvLanguage::English,
+                                        ),
+                                        SegmentedOption::new(
+                                            "preview-lang-ar",
+                                            "عربي",
+                                            CvLanguage::Arabic,
+                                        ),
+                                    ],
+                                    doc.body.language,
+                                    SegmentedSize::ExtraSmall,
+                                    theme,
+                                    cx,
+                                    |this, lang, _, cx| {
+                                        this.set_active_document_language(lang, cx);
+                                        cx.notify();
+                                    },
+                                )),
                         )
                         .child(
                             div()
                                 .text_size(px(14.0))
                                 .text_color(theme.secondary)
                                 .child(doc.title.clone()),
-                        ),
-                )
+                        )
+                })
+                // Single-row document workflow actions (Export lives once in the topbar)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .child(render_preview_mode_switch(
-                            preview_mode,
-                            "full-preview-mode",
-                            false,
-                            theme,
-                            cx,
-                        ))
-                        .child(render_segmented_switch(
-                            [
-                                SegmentedOption::new(
-                                    "preview-lang-en",
-                                    "English",
-                                    CvLanguage::English,
-                                ),
-                                SegmentedOption::new(
-                                    "preview-lang-ar",
-                                    "العربية",
-                                    CvLanguage::Arabic,
-                                ),
-                            ],
-                            doc.body.language,
-                            SegmentedSize::Medium,
-                            theme,
-                            cx,
-                            |this, lang, _, cx| {
-                                this.set_active_document_language(lang, cx);
-                                cx.notify();
-                            },
-                        ))
-                        .child(render_button(
-                            "preview-refresh-btn",
-                            if is_rendering {
-                                "Rendering…"
-                            } else {
-                                "Refresh PDF"
-                            },
-                            Some(IconName::Refresh),
-                            ButtonVariant::Ghost,
-                            is_rendering,
-                            theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.commit_preview_inline_edit(cx);
-                                this.flush_pending_now();
-                                this.trigger_pdf_preview_render(cx);
-                                cx.notify();
-                            }),
-                        ))
                         .child(render_button(
                             "preview-ai-edit-btn",
-                            if workspace.ai_state.is_running {
+                            if ai_running {
                                 "Working…"
                             } else {
                                 "Edit with AI"
                             },
                             Some(IconName::Sparkles),
                             ButtonVariant::Secondary,
-                            workspace.ai_state.is_running,
+                            ai_running,
                             theme,
                             cx.listener(|this, _, _, cx| {
                                 this.commit_preview_inline_edit(cx);
@@ -171,36 +300,98 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 cx.notify();
                             }),
                         ))
-                        .child(render_button(
-                            "preview-back-btn",
-                            "Back to editor",
-                            Some(IconName::Edit),
-                            ButtonVariant::Secondary,
-                            false,
-                            theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.navigate_to(WorkspaceViewPage::Editor, cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(render_button(
-                            "preview-export-btn",
-                            if is_exporting {
-                                "Exporting…"
-                            } else {
-                                "Export"
-                            },
-                            Some(IconName::Download),
-                            ButtonVariant::Primary,
-                            is_exporting,
-                            theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.commit_preview_inline_edit(cx);
-                                this.open_export_dialog();
-                                cx.notify();
-                            }),
-                        )),
+                        .when(is_pdf_only && is_child, |el| {
+                            el.child(render_button(
+                                "preview-run-ai-tailor-btn",
+                                if ai_running {
+                                    "Tailoring…"
+                                } else {
+                                    "Run AI tailoring"
+                                },
+                                Some(IconName::Sparkles),
+                                ButtonVariant::Secondary,
+                                ai_running,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.commit_preview_inline_edit(cx);
+                                    this.start_ai_tailoring_for_active(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_button(
+                                "preview-compare-master-btn",
+                                "Compare with master",
+                                Some(IconName::Branch),
+                                ButtonVariant::Secondary,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.commit_preview_inline_edit(cx);
+                                    this.open_compare_dialog();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(is_pdf_only, |el| {
+                            el.child(render_button(
+                                "preview-contact-details-btn",
+                                "Contact details",
+                                Some(IconName::Lock),
+                                ButtonVariant::Secondary,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.commit_preview_inline_edit(cx);
+                                    this.navigate_to(WorkspaceViewPage::Privacy, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_button(
+                                "preview-create-variation-btn",
+                                "Create variation",
+                                Some(IconName::Plus),
+                                ButtonVariant::Primary,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.commit_preview_inline_edit(cx);
+                                    this.open_variation_dialog(None, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
+                        .when(!is_pdf_only, |el| {
+                            el.child(render_button(
+                                "preview-back-btn",
+                                "Back to editor",
+                                Some(IconName::Edit),
+                                ButtonVariant::Secondary,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(render_button(
+                                "preview-close-cv-btn",
+                                "Close CV",
+                                Some(IconName::Close),
+                                ButtonVariant::Ghost,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_active_document(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        }),
                 ),
+        )
+        // AI progress/error, ATS alignment, reasoning summary, and pending proposals
+        .when_some(
+            render_ai_review_panels(workspace, doc, true, theme, cx),
+            |el, panels| el.child(panels),
         )
         // Typst error banner (if compilation failed)
         .when_some(workspace.preview_error.clone(), |el, err| {
@@ -214,7 +405,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                     .rounded(px(6.0))
                     .bg(theme.del_bg)
                     .border_1()
-                    .border_color(theme.del_text)
+                    .border_color(theme.accent_border)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -238,13 +429,13 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                             .child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(theme.secondary)
+                                    .text_color(theme.del_text)
                                     .child(err),
                             ),
                     ),
             )
         })
-        // Preview toolbar
+        // Sheet / Preview toolbar (all canvas & viewport controls grouped in one bar)
         .child(
             div()
                 .flex()
@@ -252,7 +443,8 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 .justify_between()
                 .flex_wrap()
                 .gap(px(10.0))
-                .p(px(12.0))
+                .px(px(12.0))
+                .py(px(9.0))
                 .rounded(px(6.0))
                 .bg(theme.surface)
                 .border_1()
@@ -265,30 +457,29 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .items_center()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .text_size(px(13.0))
+                        .text_size(px(12.0))
                         .text_color(theme.text)
-                        .child(div().flex_shrink_0().child(render_icon(
-                            if preview_mode == PreviewMode::Interactive {
-                                IconName::Edit
-                            } else {
-                                IconName::File
-                            },
-                            15.0,
-                            theme.accent_icon,
-                        )))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(doc.body.language.template_label()),
-                        )
-                        .child(div().text_color(theme.muted).child("·"))
-                        .child(div().text_color(theme.secondary).child(
-                            if preview_mode == PreviewMode::Interactive {
-                                "Click any text on the sheet to edit in place"
-                            } else {
-                                "A4 Typst print raster"
-                            },
-                        ))
+                        .when(can_edit_on_page, |el| {
+                            el.child(render_preview_mode_switch(
+                                preview_mode,
+                                "full-preview-mode",
+                                false,
+                                theme,
+                                cx,
+                            ))
+                        })
+                        .when(!can_edit_on_page, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(render_icon(IconName::File, 14.0, theme.accent_icon))
+                                    .child("Print PDF"),
+                            )
+                        })
                         .when(page_count > 0, |el| {
                             let (bg, fg, border) = if page_count == 1 {
                                 (theme.add_bg, theme.add_text, theme.add_bg)
@@ -314,13 +505,25 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 theme.accent_text,
                                 theme.accent_border,
                             ))
+                        })
+                        .when(container_w >= 760.0, |el| {
+                            el.child(div().text_color(theme.muted).child("·")).child(
+                                div().text_color(theme.secondary).child(
+                                    if preview_mode == PreviewMode::Interactive {
+                                        "Click text to edit · Drag handles to reorder"
+                                    } else {
+                                        "A4 Typst print raster"
+                                    },
+                                ),
+                            )
                         }),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
                         .child(render_icon_button(
                             "zoom-out-btn",
                             IconName::Minus,
@@ -337,7 +540,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         ))
                         .child(
                             div()
-                                .w(px(46.0))
+                                .w(px(42.0))
                                 .text_center()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
@@ -356,17 +559,31 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                     cx.notify();
                                 }
                             }),
+                        ))
+                        .child(div().w(px(1.0)).h(px(16.0)).bg(theme.border_soft))
+                        .child(render_icon_button(
+                            "preview-refresh-btn",
+                            IconName::Refresh,
+                            if is_rendering {
+                                "Rendering PDF…"
+                            } else {
+                                "Refresh PDF"
+                            },
+                            is_rendering,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.commit_preview_inline_edit(cx);
+                                this.flush_pending_now();
+                                this.trigger_pdf_preview_render(cx);
+                                cx.notify();
+                            }),
                         )),
                 ),
         )
         // Paper Canvas / Rasterized PDF View
         .child({
             let scale = zoom as f32 / 100.0;
-            let max_fit = if preview_mode == PreviewMode::Interactive {
-                940.0
-            } else {
-                750.0
-            };
+            let max_fit = 940.0;
             let base_fit = avail_paper_w.min(max_fit);
             let target_w = (base_fit * scale).max(260.0);
             let target_h = (target_w * std::f32::consts::SQRT_2).round();
@@ -555,7 +772,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .child(render_icon(IconName::Lock, 12.0, theme.muted)),
                 )
                 .child(if preview_mode == PreviewMode::Interactive {
-                    "Structured template mode — edit any field in place while margins, dividers, and formatting stay locked."
+                    "Structured template mode — click text to edit and drag handles to reorder while margins, dividers, and formatting stay locked."
                 } else {
                     "Personal details are combined with your CV only in this local preview."
                 }),
@@ -573,16 +790,15 @@ pub fn render_live_preview_pane(
         return div();
     };
     let zoom = workspace.split_preview_zoom;
-    let preview_mode = workspace.preview_mode;
+    let can_edit_on_page = workspace.preferred_edit_mode.allows_on_page_editing();
+    let preview_mode = workspace
+        .preferred_edit_mode
+        .coerce_preview_mode(workspace.preview_mode);
     let page_count = workspace.rendered_page_count_for(doc.id);
     let is_rendering = workspace.is_rendering_pdf;
 
     let is_panning = workspace.preview_pan_state.is_some_and(|p| p.is_split);
-    let max_paper_fit = if preview_mode == PreviewMode::Interactive {
-        732.0
-    } else {
-        490.0
-    };
+    let max_paper_fit = 732.0;
     let canvas_gutter = if pane_width >= 560.0 { 44.0 } else { 32.0 };
     let base_fit = (pane_width - canvas_gutter).clamp(240.0, max_paper_fit);
     let target_w = (base_fit * (zoom as f32 / 100.0)).max(220.0);
@@ -630,13 +846,28 @@ pub fn render_live_preview_pane(
                         .items_center()
                         .gap(px(6.0))
                         .overflow_hidden()
-                        .child(render_preview_mode_switch(
-                            preview_mode,
-                            "split-preview-mode",
-                            true,
-                            theme,
-                            cx,
-                        ))
+                        .when(can_edit_on_page, |el| {
+                            el.child(render_preview_mode_switch(
+                                preview_mode,
+                                "split-preview-mode",
+                                true,
+                                theme,
+                                cx,
+                            ))
+                        })
+                        .when(!can_edit_on_page, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(render_icon(IconName::File, 13.0, theme.accent_icon))
+                                    .child("PDF preview"),
+                            )
+                        })
                         .when(is_rendering, |el| {
                             el.child(render_pill_badge(
                                 "Compiling…",
@@ -1010,7 +1241,7 @@ pub fn render_live_preview_pane(
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .child(if preview_mode == PreviewMode::Interactive {
-                                    "Click any text on page to edit"
+                                    "Click text to edit · Drag handles to reorder"
                                 } else if show_hbar {
                                     "Drag to pan · Shift+scroll sideways"
                                 } else {
@@ -1041,11 +1272,6 @@ fn render_preview_mode_switch(
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let pdf_label = if compact { "PDF" } else { "Print PDF" };
-    let size = if compact {
-        SegmentedSize::Small
-    } else {
-        SegmentedSize::Medium
-    };
     render_segmented_switch(
         [
             SegmentedOption::new(
@@ -1056,7 +1282,7 @@ fn render_preview_mode_switch(
             SegmentedOption::new(format!("{id_prefix}-pdf"), pdf_label, PreviewMode::PdfPrint),
         ],
         active_mode,
-        size,
+        SegmentedSize::Small,
         theme,
         cx,
         |this, mode, _, cx| {
@@ -1071,6 +1297,7 @@ fn render_preview_mode_switch(
 
 struct PaperEditCtx {
     active_target: Option<PreviewEditTarget>,
+    active_drag_item: Option<EditorDragKind>,
     inline_input: Entity<TextInput>,
     id_scope: &'static str,
     scale: f32,
@@ -1107,6 +1334,28 @@ impl PaperEditCtx {
     fn is_editing(&self, target: &PreviewEditTarget) -> bool {
         self.active_target.as_ref() == Some(target)
     }
+
+    fn is_dragging_exact(&self, kind: &EditorDragKind) -> bool {
+        self.active_drag_item.as_ref() == Some(kind)
+    }
+
+    fn is_section_dragging(&self, section_id: ItemId) -> bool {
+        matches!(
+            self.active_drag_item,
+            Some(EditorDragKind::Section { section_id: id }) if id == section_id
+        )
+    }
+
+    fn is_entry_dragging(&self, section_id: ItemId, entry_id: ItemId) -> bool {
+        self.is_section_dragging(section_id)
+            || matches!(
+                self.active_drag_item,
+                Some(EditorDragKind::TimelineEntry {
+                    section_id: sid,
+                    entry_id: eid,
+                }) if sid == section_id && eid == entry_id
+            )
+    }
 }
 
 fn render_interactive_resume_pages(
@@ -1125,6 +1374,7 @@ fn render_interactive_resume_pages(
 
     let pctx = PaperEditCtx {
         active_target: workspace.active_preview_edit.clone(),
+        active_drag_item: workspace.active_drag_item.clone(),
         inline_input: workspace.preview_inline_input.clone(),
         id_scope: if is_split {
             "split-paper"
@@ -1163,17 +1413,15 @@ fn render_interactive_resume_pages(
 
     let header = &doc.pii_header;
     let ordered_contacts = header.ordered_contact_fields();
-    let enabled_links: Vec<crate::contracts::SocialLink> = header
+    let enabled_links: Vec<&crate::contracts::SocialLink> = header
         .social_links
         .iter()
         .filter(|l| l.enabled)
-        .cloned()
         .collect();
-    let custom_fields: Vec<crate::contracts::CustomHeaderField> = header
+    let custom_fields: Vec<&crate::contracts::CustomHeaderField> = header
         .custom_fields
         .iter()
         .filter(|f| f.enabled)
-        .cloned()
         .collect();
 
     let pages = workspace.cached_interactive_pages(doc);
@@ -1221,6 +1469,7 @@ fn render_interactive_resume_pages(
             };
             for (item_idx, item) in page.items.iter().copied().enumerate() {
                 if let Some(el) = render_interactive_flow_item(
+                    workspace,
                     doc,
                     &header_data,
                     item,
@@ -1254,11 +1503,12 @@ fn render_interactive_resume_pages(
 struct InteractiveHeaderData<'a> {
     header: &'a crate::contracts::PiiContactHeader,
     ordered_contacts: &'a [ContactFieldKey],
-    enabled_links: &'a [crate::contracts::SocialLink],
-    custom_fields: &'a [crate::contracts::CustomHeaderField],
+    enabled_links: &'a [&'a crate::contracts::SocialLink],
+    custom_fields: &'a [&'a crate::contracts::CustomHeaderField],
 }
 
 fn render_interactive_flow_item(
+    workspace: &WorkspaceView,
     doc: &CvDocument,
     header_data: &InteractiveHeaderData<'_>,
     item: InteractiveFlowItem,
@@ -1273,6 +1523,7 @@ fn render_interactive_flow_item(
         InteractiveFlowItem::Header => Some(
             div().w_full().pb(px(2.0 * scale)).child(
                 render_interactive_header(
+                    workspace,
                     header_data.header,
                     header_data.ordered_contacts,
                     header_data.enabled_links,
@@ -1284,24 +1535,41 @@ fn render_interactive_flow_item(
         ),
         InteractiveFlowItem::SectionHeader { section_id } => {
             let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
-            Some(
-                div()
-                    .w_full()
-                    .when(!is_first_on_page, |d| d.pt(px(10.5 * scale)))
-                    .pb(px(4.5 * scale))
-                    .child(render_interactive_section_header(sec, pctx, cx)),
-            )
+            let drag_kind = EditorDragKind::Section { section_id };
+            let is_dragging = pctx.is_section_dragging(section_id);
+            let inner = div()
+                .w_full()
+                .when(!is_first_on_page, |d| d.pt(px(10.5 * scale)))
+                .pb(px(4.5 * scale))
+                .rounded(px(RADIUS_SM))
+                .when(is_dragging, |d| {
+                    d.bg(pctx.paper_slot_active_bg).opacity(0.58)
+                })
+                .child(render_interactive_section_header(sec, pctx, cx));
+            Some(wrap_paper_drag_slot(
+                workspace,
+                section_id,
+                drag_kind,
+                DragAxis::Vertical,
+                true,
+                inner,
+                cx,
+            ))
         }
         InteractiveFlowItem::SummaryBody { section_id } => {
             let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
             let SectionKind::Summary { text } = &sec.kind else {
                 return None;
             };
-            Some(render_interactive_summary_body(section_id, text, pctx, cx))
+            Some(
+                render_interactive_summary_body(section_id, text, pctx, cx)
+                    .when(pctx.is_section_dragging(section_id), |d| d.opacity(0.55)),
+            )
         }
         InteractiveFlowItem::EmptySectionPrompt { section_id } => {
             let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
             render_interactive_empty_prompt(sec, pctx, cx)
+                .map(|d| d.when(pctx.is_section_dragging(section_id), |el| el.opacity(0.55)))
         }
         InteractiveFlowItem::EntryHeader {
             section_id,
@@ -1313,15 +1581,31 @@ fn render_interactive_flow_item(
                 return None;
             };
             let entry = entries.iter().find(|e| e.id == entry_id)?;
-            Some(
-                div()
-                    .w_full()
-                    .when(!is_first_on_page && !is_first_in_section, |d| {
-                        d.pt(px(7.0 * scale))
-                    })
-                    .pb(px(2.0 * scale))
-                    .child(render_interactive_entry_header(section_id, entry, pctx, cx)),
-            )
+            let drag_kind = EditorDragKind::TimelineEntry {
+                section_id,
+                entry_id,
+            };
+            let is_dragging_self = pctx.is_dragging_exact(&drag_kind);
+            let is_dimmed = pctx.is_entry_dragging(section_id, entry_id);
+            let inner = div()
+                .w_full()
+                .when(!is_first_on_page && !is_first_in_section, |d| {
+                    d.pt(px(7.0 * scale))
+                })
+                .pb(px(2.0 * scale))
+                .rounded(px(RADIUS_SM))
+                .when(is_dragging_self, |d| d.bg(pctx.paper_slot_active_bg))
+                .when(is_dimmed, |d| d.opacity(0.58))
+                .child(render_interactive_entry_header(section_id, entry, pctx, cx));
+            Some(wrap_paper_drag_slot(
+                workspace,
+                entry_id,
+                drag_kind,
+                DragAxis::Vertical,
+                true,
+                inner,
+                cx,
+            ))
         }
         InteractiveFlowItem::Bullet {
             section_id,
@@ -1341,16 +1625,35 @@ fn render_interactive_flow_item(
                 }
                 _ => return None,
             };
-            Some(
-                div()
-                    .w_full()
-                    .when(!is_first_on_page, |d| d.pt(px(1.5 * scale)))
-                    .when(entry_id.is_some() && !is_rtl, |d| d.pl(px(8.0 * scale)))
-                    .when(entry_id.is_some() && is_rtl, |d| d.pr(px(8.0 * scale)))
-                    .child(render_interactive_bullet_row(
-                        section_id, entry_id, bullet, pctx, cx,
-                    )),
-            )
+            let drag_kind = EditorDragKind::Bullet {
+                section_id,
+                entry_id,
+                bullet_id,
+            };
+            let is_dragging_self = pctx.is_dragging_exact(&drag_kind);
+            let is_dimmed = is_dragging_self
+                || pctx.is_section_dragging(section_id)
+                || entry_id.is_some_and(|eid| pctx.is_entry_dragging(section_id, eid));
+            let inner = div()
+                .w_full()
+                .when(!is_first_on_page, |d| d.pt(px(1.5 * scale)))
+                .when(entry_id.is_some() && !is_rtl, |d| d.pl(px(8.0 * scale)))
+                .when(entry_id.is_some() && is_rtl, |d| d.pr(px(8.0 * scale)))
+                .rounded(px(RADIUS_SM))
+                .when(is_dragging_self, |d| d.bg(pctx.paper_slot_active_bg))
+                .when(is_dimmed, |d| d.opacity(0.58))
+                .child(render_interactive_bullet_row(
+                    section_id, entry_id, bullet, pctx, cx,
+                ));
+            Some(wrap_paper_drag_slot(
+                workspace,
+                bullet_id,
+                drag_kind,
+                DragAxis::Vertical,
+                true,
+                inner,
+                cx,
+            ))
         }
         InteractiveFlowItem::SkillCategory {
             section_id,
@@ -1361,12 +1664,28 @@ fn render_interactive_flow_item(
                 return None;
             };
             let cat = categories.iter().find(|c| c.id == category_id)?;
-            Some(
-                div()
-                    .w_full()
-                    .when(!is_first_on_page, |d| d.pt(px(2.0 * scale)))
-                    .child(render_interactive_category(section_id, cat, pctx, cx)),
-            )
+            let drag_kind = EditorDragKind::SkillCategory {
+                section_id,
+                category_id,
+            };
+            let is_dragging_self = pctx.is_dragging_exact(&drag_kind);
+            let is_dimmed = is_dragging_self || pctx.is_section_dragging(section_id);
+            let inner = div()
+                .w_full()
+                .when(!is_first_on_page, |d| d.pt(px(2.0 * scale)))
+                .rounded(px(RADIUS_SM))
+                .when(is_dragging_self, |d| d.bg(pctx.paper_slot_active_bg))
+                .when(is_dimmed, |d| d.opacity(0.58))
+                .child(render_interactive_category(section_id, cat, pctx, cx));
+            Some(wrap_paper_drag_slot(
+                workspace,
+                category_id,
+                drag_kind,
+                DragAxis::Vertical,
+                true,
+                inner,
+                cx,
+            ))
         }
         InteractiveFlowItem::FooterAddSection => Some(
             div()
@@ -1393,10 +1712,11 @@ fn render_interactive_flow_item(
 }
 
 fn render_interactive_header(
+    workspace: &WorkspaceView,
     header: &crate::contracts::PiiContactHeader,
     ordered_contacts: &[ContactFieldKey],
-    enabled_links: &[crate::contracts::SocialLink],
-    custom_fields: &[crate::contracts::CustomHeaderField],
+    enabled_links: &[&crate::contracts::SocialLink],
+    custom_fields: &[&crate::contracts::CustomHeaderField],
     pctx: &PaperEditCtx,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -1472,17 +1792,45 @@ fn render_interactive_header(
             val.to_string()
         };
         let slot_id = format!("contact-{}", field.label());
-        contact_row = contact_row.child(render_inline_paper_slot(
-            pctx,
-            &slot_id,
-            PreviewEditTarget::ContactField(field),
-            display,
-            is_empty,
-            px((165.0 * scale).max(125.0)),
-            FontWeight::NORMAL,
-            pctx.paper_muted,
+        let drag_kind = EditorDragKind::ContactField { field };
+        let is_dragging = pctx.is_dragging_exact(&drag_kind);
+        let contact_chip = div()
+            .flex()
+            .when(is_rtl, |el| el.flex_row_reverse())
+            .items_center()
+            .gap(px(2.0))
+            .rounded(px(RADIUS_SM))
+            .when(is_dragging, |d| {
+                d.bg(pctx.paper_slot_active_bg).opacity(0.58)
+            })
+            .child(render_paper_drag_handle(
+                pctx,
+                &format!("contact-{}", field.label().to_ascii_lowercase()),
+                drag_kind.clone(),
+                "Drag to reorder contact detail",
+                true,
+                cx,
+            ))
+            .child(render_inline_paper_slot(
+                pctx,
+                &slot_id,
+                PreviewEditTarget::ContactField(field),
+                display,
+                is_empty,
+                px((165.0 * scale).max(125.0)),
+                FontWeight::NORMAL,
+                pctx.paper_muted,
+                false,
+                false,
+                cx,
+            ));
+        contact_row = contact_row.child(wrap_paper_drag_slot(
+            workspace,
+            field.stable_drag_id(),
+            drag_kind,
+            DragAxis::Horizontal { is_rtl },
             false,
-            false,
+            contact_chip,
             cx,
         ));
     }
@@ -1503,7 +1851,6 @@ fn render_interactive_header(
             links_row = links_row.child(div().text_color(pctx.paper_divider).child("|"));
         }
         let link_id = link.id;
-        let link_clone = link.clone();
         let target = PreviewEditTarget::SocialLinkDisplay { link_id };
         let editing_this = pctx.is_editing(&target);
         let text = if !link.display_text.trim().is_empty() {
@@ -1514,27 +1861,41 @@ fn render_interactive_header(
             "+ Link".to_string()
         };
         let slot_id = format!("social-{link_id}");
+        let drag_kind = EditorDragKind::SocialLink { link_id };
+        let is_dragging = pctx.is_dragging_exact(&drag_kind);
 
-        let mut item_group =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .child(render_inline_paper_slot(
-                    pctx,
-                    &slot_id,
-                    target,
-                    text,
-                    false,
-                    px((185.0 * scale).max(135.0)),
-                    FontWeight::NORMAL,
-                    pctx.paper_link,
-                    true,
-                    false,
-                    cx,
-                ));
+        let mut item_group = div()
+            .flex()
+            .items_center()
+            .gap(px(2.5))
+            .rounded(px(RADIUS_SM))
+            .when(is_dragging, |d| {
+                d.bg(pctx.paper_slot_active_bg).opacity(0.58)
+            })
+            .child(render_paper_drag_handle(
+                pctx,
+                &format!("social-{link_id}"),
+                drag_kind.clone(),
+                "Drag to reorder link",
+                true,
+                cx,
+            ))
+            .child(render_inline_paper_slot(
+                pctx,
+                &slot_id,
+                target,
+                text,
+                false,
+                px((185.0 * scale).max(135.0)),
+                FontWeight::NORMAL,
+                pctx.paper_link,
+                true,
+                false,
+                cx,
+            ));
 
         if editing_this {
+            let link_clone = (*link).clone();
             item_group = item_group
                 .child(render_paper_chip_button(
                     pctx,
@@ -1556,7 +1917,15 @@ fn render_interactive_header(
                 ));
         }
 
-        links_row = links_row.child(item_group);
+        links_row = links_row.child(wrap_paper_drag_slot(
+            workspace,
+            link_id,
+            drag_kind,
+            DragAxis::Horizontal { is_rtl: false },
+            false,
+            item_group,
+            cx,
+        ));
     }
 
     links_row = links_row.child(render_paper_chip_button(
@@ -1629,54 +1998,76 @@ fn render_interactive_header(
             let fid = field.id;
             let lbl_empty = field.label.trim().is_empty();
             let val_empty = field.value.trim().is_empty();
-            custom_row = custom_row.child(
-                div()
-                    .flex()
-                    .when(is_rtl, |el| el.flex_row_reverse())
-                    .items_center()
-                    .child(render_inline_paper_slot(
-                        pctx,
-                        &format!("custom-lbl-{fid}"),
-                        PreviewEditTarget::CustomFieldLabel { field_id: fid },
-                        if lbl_empty {
-                            "Label".to_string()
-                        } else {
-                            field.label.clone()
-                        },
-                        lbl_empty,
-                        px((95.0 * scale).max(75.0)),
-                        FontWeight::SEMIBOLD,
-                        pctx.paper_muted,
-                        false,
-                        is_rtl,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .when(!is_rtl, |d| d.pr(px(3.0)))
-                            .when(is_rtl, |d| d.pl(px(3.0)))
-                            .text_color(pctx.paper_muted)
-                            .child(":"),
-                    )
-                    .child(render_inline_paper_slot(
-                        pctx,
-                        &format!("custom-val-{fid}"),
-                        PreviewEditTarget::CustomFieldValue { field_id: fid },
-                        if val_empty {
-                            "Value".to_string()
-                        } else {
-                            field.value.clone()
-                        },
-                        val_empty,
-                        px((125.0 * scale).max(95.0)),
-                        FontWeight::NORMAL,
-                        pctx.paper_muted,
-                        false,
-                        is_rtl,
-                        cx,
-                    )),
-            );
+            let drag_kind = EditorDragKind::CustomHeaderField { field_id: fid };
+            let is_dragging = pctx.is_dragging_exact(&drag_kind);
+            let field_chip = div()
+                .flex()
+                .when(is_rtl, |el| el.flex_row_reverse())
+                .items_center()
+                .gap(px(2.0))
+                .rounded(px(RADIUS_SM))
+                .when(is_dragging, |d| {
+                    d.bg(pctx.paper_slot_active_bg).opacity(0.58)
+                })
+                .child(render_paper_drag_handle(
+                    pctx,
+                    &format!("custom-{fid}"),
+                    drag_kind.clone(),
+                    "Drag to reorder header field",
+                    true,
+                    cx,
+                ))
+                .child(render_inline_paper_slot(
+                    pctx,
+                    &format!("custom-lbl-{fid}"),
+                    PreviewEditTarget::CustomFieldLabel { field_id: fid },
+                    if lbl_empty {
+                        "Label".to_string()
+                    } else {
+                        field.label.clone()
+                    },
+                    lbl_empty,
+                    px((95.0 * scale).max(75.0)),
+                    FontWeight::SEMIBOLD,
+                    pctx.paper_muted,
+                    false,
+                    is_rtl,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .when(!is_rtl, |d| d.pr(px(3.0)))
+                        .when(is_rtl, |d| d.pl(px(3.0)))
+                        .text_color(pctx.paper_muted)
+                        .child(":"),
+                )
+                .child(render_inline_paper_slot(
+                    pctx,
+                    &format!("custom-val-{fid}"),
+                    PreviewEditTarget::CustomFieldValue { field_id: fid },
+                    if val_empty {
+                        "Value".to_string()
+                    } else {
+                        field.value.clone()
+                    },
+                    val_empty,
+                    px((125.0 * scale).max(95.0)),
+                    FontWeight::NORMAL,
+                    pctx.paper_muted,
+                    false,
+                    is_rtl,
+                    cx,
+                ));
+            custom_row = custom_row.child(wrap_paper_drag_slot(
+                workspace,
+                fid,
+                drag_kind,
+                DragAxis::Horizontal { is_rtl },
+                false,
+                field_chip,
+                cx,
+            ));
         }
         header_col = header_col.child(custom_row);
     }
@@ -1746,7 +2137,15 @@ fn render_interactive_section_header(
                 .when(is_rtl, |el| el.flex_row_reverse())
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(6.0))
+                .child(render_paper_drag_handle(
+                    pctx,
+                    &format!("sec-{sec_id}"),
+                    EditorDragKind::Section { section_id: sec_id },
+                    "Drag to reorder section",
+                    false,
+                    cx,
+                ))
                 .child(div().flex_1().min_w_0().child(render_block_paper_slot(
                     pctx,
                     &format!("sec-title-{sec_id}"),
@@ -1761,7 +2160,25 @@ fn render_interactive_section_header(
                     is_rtl,
                     cx,
                 )))
-                .when_some(section_add_chip, |el, chip| el.child(chip)),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .when(is_rtl, |el| el.flex_row_reverse())
+                        .items_center()
+                        .gap(px(4.0))
+                        .when_some(section_add_chip, |el, chip| el.child(chip))
+                        .child(render_paper_delete_chip(
+                            pctx,
+                            &format!("sec-del-{sec_id}"),
+                            "Delete section",
+                            cx.listener(move |this, _, _, cx| {
+                                this.commit_preview_inline_edit(cx);
+                                this.open_confirm_delete_section_dialog(sec_id);
+                                cx.notify();
+                            }),
+                        )),
+                ),
         )
         .child(
             div()
@@ -1994,7 +2411,18 @@ fn render_interactive_entry_header(
         .when(is_rtl, |el| el.flex_row_reverse())
         .items_center()
         .justify_between()
-        .gap(px(10.0 * scale))
+        .gap(px(6.0 * scale))
+        .child(render_paper_drag_handle(
+            pctx,
+            &format!("entry-{entry_id}"),
+            EditorDragKind::TimelineEntry {
+                section_id: sec_id,
+                entry_id,
+            },
+            "Drag to reorder entry",
+            false,
+            cx,
+        ))
         .child(div().flex_1().min_w_0().child(render_block_paper_slot(
             pctx,
             &format!("entry-primary-{entry_id}"),
@@ -2014,10 +2442,12 @@ fn render_interactive_entry_header(
         )))
         .child(dates_cluster);
 
+    let grip_indent = (16.0 * scale).clamp(14.0, 20.0) + 6.0 * scale;
     let secondary_row = div()
         .w_full()
         .flex()
-        .when(is_rtl, |el| el.flex_row_reverse())
+        .when(is_rtl, |el| el.flex_row_reverse().pr(px(grip_indent)))
+        .when(!is_rtl, |el| el.pl(px(grip_indent)))
         .items_center()
         .justify_between()
         .gap(px(8.0 * scale))
@@ -2082,7 +2512,21 @@ fn render_interactive_bullet_row(
         .flex()
         .when(is_rtl, |el| el.flex_row_reverse())
         .items_start()
-        .gap(px(5.5 * scale))
+        .gap(px(4.5 * scale))
+        .child(
+            div().flex_shrink_0().pt(px(1.0)).child(render_paper_drag_handle(
+                pctx,
+                &format!("bullet-{bullet_id}"),
+                EditorDragKind::Bullet {
+                    section_id: sec_id,
+                    entry_id,
+                    bullet_id,
+                },
+                "Drag to reorder bullet",
+                true,
+                cx,
+            )),
+        )
         .child(
             div()
                 .flex_shrink_0()
@@ -2157,7 +2601,20 @@ fn render_interactive_category(
         .flex()
         .when(is_rtl, |el| el.flex_row_reverse())
         .items_start()
-        .gap(px(5.0 * scale))
+        .gap(px(4.5 * scale))
+        .child(
+            div().flex_shrink_0().pt(px(1.0)).child(render_paper_drag_handle(
+                pctx,
+                &format!("cat-{cat_id}"),
+                EditorDragKind::SkillCategory {
+                    section_id: sec_id,
+                    category_id: cat_id,
+                },
+                "Drag to reorder category",
+                true,
+                cx,
+            )),
+        )
         .child(
             div()
                 .flex_shrink_0()
@@ -2395,6 +2852,120 @@ fn render_paper_chip_button(
             on_click(ev, window, cx);
         })
         .child(label)
+}
+
+fn render_paper_drag_handle(
+    pctx: &PaperEditCtx,
+    key: &str,
+    drag_kind: EditorDragKind,
+    tooltip: &'static str,
+    compact: bool,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let scale = pctx.scale;
+    let hover_bg = pctx.paper_action_hover_bg;
+    let active_bg = pctx.paper_action_active_bg;
+    let icon_size = if compact {
+        (9.5 * scale).clamp(8.5, 11.0)
+    } else {
+        (11.0 * scale).clamp(9.5, 13.0)
+    };
+    let box_w = if compact {
+        (13.0 * scale).clamp(12.0, 16.0)
+    } else {
+        (16.0 * scale).clamp(14.0, 20.0)
+    };
+    let box_h = if compact {
+        (15.0 * scale).clamp(14.0, 18.0)
+    } else {
+        (18.0 * scale).clamp(16.0, 22.0)
+    };
+    let entity = cx.entity().downgrade();
+    let payload = EditorDragPayload {
+        kind: drag_kind.clone(),
+        label: String::new(),
+        sublabel: None,
+    };
+
+    // Stop mouse-down bubbling on the wrapper (after the inner handle records GPUI's
+    // pending_mouse_down for on_drag) so dragging a handle never triggers viewport pan.
+    div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(
+            div()
+                .id(el_id(format!("{}-drag-{key}", pctx.id_scope)))
+                .cursor_grab()
+                .w(px(box_w))
+                .h(px(box_h))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(active_bg).cursor_grabbing())
+                .tooltip(move |_window, cx| tooltip_view(tooltip, cx))
+                .on_drag(payload, move |_drag, _offset, window, cx| {
+                    cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+                    let kind = drag_kind.clone();
+                    let _ = entity.update(cx, |this, cx| {
+                        this.commit_preview_inline_edit(cx);
+                        this.begin_editor_drag(kind);
+                        cx.notify();
+                    });
+                    cx.new(|_| EmptyDragGhostView)
+                })
+                .child(render_icon(IconName::Grip, icon_size, pctx.paper_delete_icon)),
+        )
+}
+
+fn wrap_paper_drag_slot(
+    workspace: &WorkspaceView,
+    item_id: ItemId,
+    drag_target: EditorDragKind,
+    axis: DragAxis,
+    full_width: bool,
+    inner: Div,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let slide = workspace.active_drag_slide(item_id);
+    let slot = div()
+        .when(full_width, |d| d.w_full().min_w_0())
+        .when(!full_width, |d| d.flex_shrink_0())
+        .on_drag_move::<EditorDragPayload>(cx.listener(
+            move |this, event: &DragMoveEvent<EditorDragPayload>, _window, cx| {
+                let dragged = event.drag(cx).kind.clone();
+                this.handle_editor_drag_move_with_axis(
+                    &dragged,
+                    &drag_target,
+                    event.event.position,
+                    event.bounds,
+                    axis,
+                    cx,
+                );
+            },
+        ))
+        .on_drop::<EditorDragPayload>(cx.listener(|this, _, _window, cx| {
+            this.finish_editor_drag(cx);
+        }));
+
+    if let Some(slide) = slide {
+        let dx = slide.initial_offset_x;
+        let dy = slide.initial_offset_y;
+        let anim_id = el_id(format!("paper-drag-slide-{item_id}-{}", slide.seq));
+        slot.child(inner.relative().with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(185)).with_easing(|t| 1.0 - (1.0 - t).powi(4)),
+            move |el, delta| {
+                let rem = 1.0 - delta;
+                el.left(px(dx * rem)).top(px(dy * rem))
+            },
+        ))
+    } else {
+        slot.child(inner)
+    }
 }
 
 fn render_paper_delete_chip(

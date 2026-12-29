@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::contracts::{AiEditScope, AiProposal, ItemId, SanitizedCvBody, SectionKind};
 
 pub mod chatgpt;
+pub mod cv_builder;
 pub mod gemini;
 pub mod provider;
 pub mod skill_registry;

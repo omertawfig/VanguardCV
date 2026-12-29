@@ -43,10 +43,10 @@ use uuid::Uuid;
 
 use crate::contracts::{
     AiConfig, AiEvent, AiEventSink, AiOrchestrator, AiProposal, AtsScore, CHATGPT_AGENT_NAME_HINT,
-    CHATGPT_API_BASE_URL, CHATGPT_AUTH_ISSUER,
-    CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, DEFAULT_CHATGPT_MODEL, InlineRewriteRequest,
-    ItemId, ModelInfo, SanitizedCvBody, ScopedAiEditRequest, ScrubbedPayload, SectionKind,
-    SkillRegistry, VariationOutcome, VariationRequest,
+    CHATGPT_API_BASE_URL, CHATGPT_AUTH_ISSUER, CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus,
+    DEFAULT_CHATGPT_MODEL, InlineRewriteRequest, ItemId, ModelInfo, PromptImageAttachment,
+    SanitizedCvBody, ScopedAiEditRequest, ScrubbedPayload, SectionKind, SkillRegistry,
+    VariationOutcome, VariationRequest,
 };
 use crate::credentials::{ChatGptCredentialStore, ChatGptSessionRecord, LocalChatGptStore};
 
@@ -1152,6 +1152,16 @@ impl AiOrchestrator for ChatGptClient {
         system_prompt: String,
         user_prompt: String,
     ) -> Result<String> {
+        self.complete_multimodal_structured_prompt(system_prompt, user_prompt, Vec::new())
+            .await
+    }
+
+    async fn complete_multimodal_structured_prompt(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+        images: Vec<PromptImageAttachment>,
+    ) -> Result<String> {
         let access_token = self.ensure_valid_access_token(false).await?;
         let config = self.config();
         let model_id = config.model.trim().to_string();
@@ -1159,10 +1169,11 @@ impl AiOrchestrator for ChatGptClient {
             bail!("No ChatGPT model is selected. Pick a model in Settings.");
         }
 
-        let req_body = ResponsesRequest::new(
+        let req_body = ResponsesRequest::new_multimodal(
             model_id,
             system_prompt,
             user_prompt,
+            &images,
             Vec::new(),
         );
         let empty_body = SanitizedCvBody::default();
@@ -1931,6 +1942,16 @@ impl ResponsesRequest {
         user_prompt: String,
         functions: Vec<NamespaceFunctionTool>,
     ) -> Self {
+        Self::new_multimodal(model, instructions, user_prompt, &[], functions)
+    }
+
+    pub fn new_multimodal(
+        model: String,
+        instructions: String,
+        user_prompt: String,
+        images: &[PromptImageAttachment],
+        functions: Vec<NamespaceFunctionTool>,
+    ) -> Self {
         let tools = if functions.is_empty() {
             Vec::new()
         } else {
@@ -1943,12 +1964,25 @@ impl ResponsesRequest {
             }]
         };
 
+        let content = if images.is_empty() {
+            ResponsesInputContent::Text(user_prompt)
+        } else {
+            let mut parts = Vec::with_capacity(1 + images.len());
+            parts.push(ResponsesContentPart::InputText { text: user_prompt });
+            for image in images {
+                parts.push(ResponsesContentPart::InputImage {
+                    image_url: format!("data:{};base64,{}", image.mime_type, image.base64_data),
+                });
+            }
+            ResponsesInputContent::Parts(parts)
+        };
+
         Self {
             model,
             instructions,
             input: vec![ResponsesInputItem {
                 role: "user".to_string(),
-                content: user_prompt,
+                content,
             }],
             tools,
             store: false,
@@ -1960,7 +1994,21 @@ impl ResponsesRequest {
 #[derive(Debug, Serialize)]
 pub struct ResponsesInputItem {
     pub role: String,
-    pub content: String,
+    pub content: ResponsesInputContent,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ResponsesInputContent {
+    Text(String),
+    Parts(Vec<ResponsesContentPart>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ResponsesContentPart {
+    InputText { text: String },
+    InputImage { image_url: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -3724,5 +3772,129 @@ mod tests {
         let (quota_msg, _) = format_siwc_structured_error(Some(&quota_obj), Some("gpt-5.4"));
         assert!(quota_msg.contains("limit reached"), "got: {quota_msg}");
         assert!(crate::ai::is_ai_limit_error(&quota_msg));
+    }
+
+    #[test]
+    fn multimodal_responses_request_serializes_images_and_obeys_siwc_rules() {
+        let attachment = PromptImageAttachment {
+            file_name: "oscp-cert.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 4,
+            base64_data: "AQIDBA==".to_string(),
+        };
+        let req = ResponsesRequest::new_multimodal(
+            "gpt-5.4".to_string(),
+            "Craft CV JSON".to_string(),
+            "Add my OSCP certificate.".to_string(),
+            &[attachment],
+            Vec::new(),
+        );
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["store"], serde_json::json!(false));
+        assert_eq!(value["stream"], serde_json::json!(true));
+        assert!(value.get("tools").is_none());
+        let content = value["input"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], serde_json::json!("input_text"));
+        assert_eq!(
+            content[0]["text"],
+            serde_json::json!("Add my OSCP certificate.")
+        );
+        assert_eq!(content[1]["type"], serde_json::json!("input_image"));
+        assert_eq!(
+            content[1]["image_url"],
+            serde_json::json!("data:image/png;base64,AQIDBA==")
+        );
+        for forbidden in ["temperature", "top_p", "max_output_tokens"] {
+            assert!(value.get(forbidden).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_multimodal_structured_prompt_sends_image_parts_to_mock_server() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let base_url = format!("http://127.0.0.1:{port}/v1");
+
+        let captured_body = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_body_srv = captured_body.clone();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (_first, _headers, body) = read_http_request(&mut socket).await;
+            *captured_body_srv.lock().unwrap() = body;
+
+            let delta = serde_json::json!({
+                "type": "response.output_text.delta",
+                "delta": r#"{"suggested_title":"Security Master","sections":[{"title":"Certifications","kind":"simple_bullet_list","items":["OSCP — OffSec (2025)"]}]}"#
+            });
+            let completed = serde_json::json!({
+                "type": "response.completed",
+                "response": { "output": [] }
+            });
+            let sse = format!(
+                "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+
+        let session = ChatGptSessionRecord {
+            issuer: CHATGPT_AUTH_ISSUER.to_string(),
+            client_id: "oaiapp_test".to_string(),
+            ext_agent_host_id: format!("urn:uuid:{}", Uuid::new_v4()),
+            subject: Some("sub-1".to_string()),
+            email: Some("alex@example.com".to_string()),
+            name: None,
+            id_token: None,
+            access_token: Some("valid_tok".to_string()),
+            refresh_token: None,
+            token_type: "Bearer".to_string(),
+            expires_in: Some(3600),
+            access_token_expires_at: Some(Utc::now() + chrono::Duration::hours(1)),
+            earliest_refresh_at: None,
+            scopes: vec![CHATGPT_PLAN_USAGE_SCOPE.to_string()],
+            needs_reauth: false,
+            saved_at: Utc::now(),
+        };
+
+        let client = ChatGptClient::with_store(
+            AiConfig {
+                base_url,
+                auth_issuer: CHATGPT_AUTH_ISSUER.to_string(),
+                model: "gpt-5.4".to_string(),
+                request_timeout_secs: 15,
+                ..AiConfig::default()
+            },
+            Arc::new(InMemoryChatGptStore::with_session(session)),
+        );
+
+        let reply = client
+            .complete_multimodal_structured_prompt(
+                "Return JSON".to_string(),
+                "Extract my certificate".to_string(),
+                vec![PromptImageAttachment {
+                    file_name: "cert.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    size_bytes: 3,
+                    base64_data: "AAEC".to_string(),
+                }],
+            )
+            .await?;
+
+        assert!(reply.contains("OSCP"));
+        let sent_json: serde_json::Value =
+            serde_json::from_str(&captured_body.lock().unwrap()).unwrap();
+        assert_eq!(
+            sent_json["input"][0]["content"][1]["image_url"],
+            serde_json::json!("data:image/png;base64,AAEC")
+        );
+
+        server.await?;
+        Ok(())
     }
 }

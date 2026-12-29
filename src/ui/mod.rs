@@ -23,7 +23,8 @@ use gpui::{
 use crate::contracts::Services;
 use assets::VanguardAssets;
 use workspace::{
-    AcceptAllProposals, CloseModal, ExportPdfShortcut, NewVariation, ToggleAiPanel, WorkspaceView,
+    AcceptAllProposals, CloseModal, ExportPdfShortcut, NewVariation, RedoEdit, ToggleAiPanel,
+    UndoEdit, WorkspaceView,
 };
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
@@ -76,6 +77,12 @@ pub fn run(services: Services) -> anyhow::Result<()> {
                 KeyBinding::new("cmd-p", ToggleAiPanel, None),
                 KeyBinding::new("ctrl-enter", AcceptAllProposals, None),
                 KeyBinding::new("cmd-enter", AcceptAllProposals, None),
+                KeyBinding::new("ctrl-z", UndoEdit, None),
+                KeyBinding::new("cmd-z", UndoEdit, None),
+                KeyBinding::new("ctrl-y", RedoEdit, None),
+                KeyBinding::new("cmd-y", RedoEdit, None),
+                KeyBinding::new("ctrl-shift-z", RedoEdit, None),
+                KeyBinding::new("cmd-shift-z", RedoEdit, None),
                 KeyBinding::new("escape", CloseModal, None),
             ]);
 

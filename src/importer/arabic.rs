@@ -73,9 +73,8 @@ pub(crate) fn normalize_arabic_match_key(input: &str) -> String {
             '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
             'أ' | 'إ' | 'آ' | 'ٱ' => out.push('ا'),
             'ة' => out.push('ه'),
-            'ى' => out.push('ي'),
+            'ى' | 'ئ' => out.push('ي'),
             'ؤ' => out.push('و'),
-            'ئ' => out.push('ي'),
             other => out.push(other),
         }
     }

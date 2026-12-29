@@ -1,5 +1,123 @@
 use super::*;
 
+/// User-configurable preferred CV editing workflow persisted in `ui.preferences`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreferredEditMode {
+    /// Default: structured CV editor with switchable edit-on-page / print PDF preview.
+    #[default]
+    Both,
+    /// Structured CV editor only; the side panel and full preview stay read-only PDF preview.
+    StandardEditorOnly,
+    /// Full-page interactive PDF editor only; CVs open directly into full-page on-page editing.
+    PdfEditorOnly,
+}
+
+impl PreferredEditMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::StandardEditorOnly => "standard_editor_only",
+            Self::PdfEditorOnly => "pdf_editor_only",
+        }
+    }
+
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "standard" | "standard_only" | "standard_editor_only" | "normal" | "normal_only" => {
+                Self::StandardEditorOnly
+            }
+            "pdf" | "pdf_only" | "pdf_editor_only" => Self::PdfEditorOnly,
+            _ => Self::Both,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Both => "Both editors",
+            Self::StandardEditorOnly => "Standard editor only",
+            Self::PdfEditorOnly => "PDF editor only",
+        }
+    }
+
+    /// Returns `true` when in-place editing on the A4 sheet is enabled.
+    pub fn allows_on_page_editing(self) -> bool {
+        !matches!(self, Self::StandardEditorOnly)
+    }
+
+    /// Returns `true` when the structured card editor view is enabled.
+    pub fn allows_standard_editor(self) -> bool {
+        !matches!(self, Self::PdfEditorOnly)
+    }
+
+    /// Primary workspace page opened when launching or returning to a CV.
+    pub fn primary_cv_view(self) -> WorkspaceViewPage {
+        match self {
+            Self::PdfEditorOnly => WorkspaceViewPage::Preview,
+            Self::Both | Self::StandardEditorOnly => WorkspaceViewPage::Editor,
+        }
+    }
+
+    /// Default A4 preview surface mode when opening a CV under this preference.
+    pub fn default_preview_mode(self) -> PreviewMode {
+        match self {
+            Self::StandardEditorOnly => PreviewMode::PdfPrint,
+            Self::Both | Self::PdfEditorOnly => PreviewMode::Interactive,
+        }
+    }
+
+    /// Coerces a requested preview mode to satisfy this edit-mode preference.
+    pub fn coerce_preview_mode(self, requested: PreviewMode) -> PreviewMode {
+        if self.allows_on_page_editing() {
+            requested
+        } else {
+            PreviewMode::PdfPrint
+        }
+    }
+}
+
+/// Parses persisted `ui.preferences` JSON (or legacy bare theme string) into
+/// `(ThemeMode, PreferredEditMode)` with safe defaults.
+pub fn parse_ui_preferences(raw: &str) -> (ThemeMode, PreferredEditMode) {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+        let theme = value
+            .get("theme")
+            .and_then(|t| t.as_str())
+            .map(|val| {
+                if val.eq_ignore_ascii_case("light") {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                }
+            })
+            .unwrap_or(ThemeMode::Dark);
+        let edit_mode = value
+            .get("edit_mode")
+            .and_then(|m| m.as_str())
+            .map(PreferredEditMode::from_setting)
+            .unwrap_or_default();
+        return (theme, edit_mode);
+    }
+
+    let theme = if raw.trim().eq_ignore_ascii_case("light") {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    (theme, PreferredEditMode::default())
+}
+
+/// Serializes UI preferences cleanly for `settings_keys::UI_PREFERENCES`.
+pub fn serialize_ui_preferences(theme: ThemeMode, edit_mode: PreferredEditMode) -> String {
+    serde_json::json!({
+        "theme": match theme {
+            ThemeMode::Dark => "dark",
+            ThemeMode::Light => "light",
+        },
+        "edit_mode": edit_mode.as_str(),
+    })
+    .to_string()
+}
+
 /// Display and interaction mode for the A4 CV preview surface (shared across
 /// both the Editor split preview pane and the standalone PDF preview page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,17 +144,12 @@ pub struct InteractivePaperMetrics {
     pub min_height: f32,
 }
 
-/// Computes balanced split-preview pane width in WorkspaceViewPage::Editor so the
-/// interactive editable sheet has generous horizontal breathing room while keeping
-/// comfortable width (>= 500px) for the left structured editor cards.
-pub fn compute_split_preview_pane_width(content_width: f32, mode: PreviewMode) -> f32 {
-    match mode {
-        PreviewMode::Interactive => {
-            let max_for_preview = (content_width - 500.0).max(400.0);
-            (content_width * 0.52).clamp(400.0, max_for_preview.min(780.0))
-        }
-        PreviewMode::PdfPrint => (content_width * 0.44).clamp(360.0, 560.0),
-    }
+/// Computes balanced split-preview pane width in WorkspaceViewPage::Editor so both
+/// the interactive editable sheet and print PDF preview share the same generous
+/// horizontal width while keeping comfortable width (>= 500px) for the left cards.
+pub fn compute_split_preview_pane_width(content_width: f32) -> f32 {
+    let max_for_preview = (content_width - 500.0).max(400.0);
+    (content_width * 0.52).clamp(400.0, max_for_preview.min(780.0))
 }
 
 /// Computes balanced interactive paper geometry: wide horizontal measure + generous
@@ -298,7 +411,7 @@ fn pack_groups_with_budget(
             }
         }
 
-        current_items.extend(group.iter().cloned());
+        current_items.extend(group.iter().copied());
         current_h += group_h;
     }
 
@@ -504,7 +617,7 @@ pub fn partition_interactive_pages(
         }]
     } else if let Some(layout) = pdf_layout
         && let Some(exact) = try_partition_from_pdf_layout(
-            &groups.iter().flatten().cloned().collect::<Vec<_>>(),
+            &groups.iter().flatten().copied().collect::<Vec<_>>(),
             layout,
         )
     {
@@ -1535,14 +1648,15 @@ impl WorkspaceView {
     }
 
     pub fn set_preview_mode(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
-        if self.preview_mode == mode {
+        let effective = self.preferred_edit_mode.coerce_preview_mode(mode);
+        if self.preview_mode == effective {
             return;
         }
         self.commit_preview_inline_edit(cx);
-        self.preview_mode = mode;
+        self.preview_mode = effective;
         self.clamp_preview_scroll(true);
         self.clamp_preview_scroll(false);
-        if mode == PreviewMode::PdfPrint {
+        if effective == PreviewMode::PdfPrint {
             self.flush_pending_now();
             self.trigger_pdf_preview_render(cx);
         }
@@ -1555,6 +1669,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.preferred_edit_mode.allows_on_page_editing() {
+            return;
+        }
         if self.active_preview_edit.as_ref() == Some(&target) {
             self.preview_inline_input.read(cx).focus(window);
             return;
@@ -1566,10 +1683,12 @@ impl WorkspaceView {
         let Some(doc) = self.active_document() else {
             return;
         };
+        let active_doc_id = doc.id;
         let Some(initial_value) = read_preview_target_value(doc, &target) else {
             return;
         };
         let cfg = preview_target_config(doc, &target);
+        self.doc_history.break_inline_group(active_doc_id);
 
         let paper_ink = match &target {
             PreviewEditTarget::SocialLinkDisplay { .. } => self.theme.paper_link,
@@ -1618,7 +1737,7 @@ impl WorkspaceView {
             changed = apply_preview_target_live(doc, &target, text);
         }
         if changed {
-            self.persist_active_doc(cx);
+            self.persist_active_doc_with_history(HistoryCommit::CoalesceInline(target), cx);
             cx.notify();
         }
     }
@@ -1635,7 +1754,9 @@ impl WorkspaceView {
             changed = finalize_preview_target(doc, &target);
         }
         if changed {
-            self.persist_active_doc(cx);
+            self.persist_active_doc_with_history(HistoryCommit::FinalizeInline(target), cx);
+        } else {
+            self.doc_history.break_inline_group(active_id);
         }
         cx.notify();
     }
@@ -2157,7 +2278,7 @@ mod preview_edit_tests {
     fn interactive_preview_metrics_widen_horizontal_whitespace_without_shrinking_text_or_starving_editor()
      {
         for cw in [900.0_f32, 1052.0, 1212.0, 1308.0, 1692.0, 2200.0] {
-            let preview_w = compute_split_preview_pane_width(cw, PreviewMode::Interactive);
+            let preview_w = compute_split_preview_pane_width(cw);
             let editor_w = cw - preview_w;
             assert!(
                 (400.0..=780.0).contains(&preview_w),
@@ -2395,5 +2516,80 @@ mod preview_edit_tests {
             .filter(|it| matches!(it, InteractiveFlowItem::Bullet { .. }))
             .count();
         assert_eq!(placed_bullets, expected_bullets);
+    }
+
+    #[core::prelude::v1::test]
+    fn preferred_edit_mode_enforces_routing_preview_locks_and_persistence_roundtrip() {
+        // Mode 1: Both (default)
+        let both = PreferredEditMode::default();
+        assert_eq!(both, PreferredEditMode::Both);
+        assert!(both.allows_on_page_editing());
+        assert!(both.allows_standard_editor());
+        assert_eq!(both.primary_cv_view(), WorkspaceViewPage::Editor);
+        assert_eq!(both.default_preview_mode(), PreviewMode::Interactive);
+        assert_eq!(
+            both.coerce_preview_mode(PreviewMode::Interactive),
+            PreviewMode::Interactive
+        );
+        assert_eq!(
+            both.coerce_preview_mode(PreviewMode::PdfPrint),
+            PreviewMode::PdfPrint
+        );
+
+        // Mode 2: Standard editor only (read-only PDF preview)
+        let standard = PreferredEditMode::StandardEditorOnly;
+        assert!(!standard.allows_on_page_editing());
+        assert!(standard.allows_standard_editor());
+        assert_eq!(standard.primary_cv_view(), WorkspaceViewPage::Editor);
+        assert_eq!(standard.default_preview_mode(), PreviewMode::PdfPrint);
+        assert_eq!(
+            standard.coerce_preview_mode(PreviewMode::Interactive),
+            PreviewMode::PdfPrint
+        );
+        assert_eq!(
+            standard.coerce_preview_mode(PreviewMode::PdfPrint),
+            PreviewMode::PdfPrint
+        );
+
+        // Mode 3: PDF editor only (opens full-page PDF editor directly)
+        let pdf_only = PreferredEditMode::PdfEditorOnly;
+        assert!(pdf_only.allows_on_page_editing());
+        assert!(!pdf_only.allows_standard_editor());
+        assert_eq!(pdf_only.primary_cv_view(), WorkspaceViewPage::Preview);
+        assert_eq!(pdf_only.default_preview_mode(), PreviewMode::Interactive);
+        assert_eq!(
+            pdf_only.coerce_preview_mode(PreviewMode::Interactive),
+            PreviewMode::Interactive
+        );
+        assert_eq!(
+            pdf_only.coerce_preview_mode(PreviewMode::PdfPrint),
+            PreviewMode::PdfPrint
+        );
+
+        // Persistence roundtrip across all theme x edit mode combinations
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            for mode in [
+                PreferredEditMode::Both,
+                PreferredEditMode::StandardEditorOnly,
+                PreferredEditMode::PdfEditorOnly,
+            ] {
+                let raw = serialize_ui_preferences(theme, mode);
+                assert_eq!(parse_ui_preferences(&raw), (theme, mode));
+            }
+        }
+
+        // Legacy preference formats decode cleanly without losing theme or defaulting wrongly
+        assert_eq!(
+            parse_ui_preferences(r#"{"theme":"light"}"#),
+            (ThemeMode::Light, PreferredEditMode::Both)
+        );
+        assert_eq!(
+            parse_ui_preferences("light"),
+            (ThemeMode::Light, PreferredEditMode::Both)
+        );
+        assert_eq!(
+            parse_ui_preferences(r#"{"theme":"dark","edit_mode":"unknown"}"#),
+            (ThemeMode::Dark, PreferredEditMode::Both)
+        );
     }
 }

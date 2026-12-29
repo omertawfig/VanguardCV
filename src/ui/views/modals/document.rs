@@ -1,16 +1,17 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::ai::cv_builder::{MAX_CRAFT_IMAGES, format_attachment_size};
 use crate::contracts::{AiProviderKind, CvDocument, CvLanguage, DocumentId};
 use crate::db::lineage_diff::{ChangeKind, DiffSpanKind};
 use crate::pdf::exporter;
 use crate::ui::components::ui::{
     ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
-    render_empty_state, render_icon, render_input_box, render_multiline_input_box,
-    render_segmented_switch, render_selectable_pill,
+    render_empty_state, render_icon, render_icon_button, render_input_box,
+    render_multiline_input_box, render_segmented_switch_with_disabled, render_selectable_pill,
 };
-use crate::ui::theme::{RADIUS_MD, TEXT_MD, TEXT_SM, Theme};
-use crate::ui::workspace::{ExportFormat, WorkspaceView};
+use crate::ui::theme::{RADIUS_MD, RADIUS_SM, TEXT_MD, TEXT_SM, Theme};
+use crate::ui::workspace::{ExportFormat, NewMasterMode, WorkspaceView, WorkspaceViewPage};
 
 use super::modal_frame;
 pub(super) fn render_new_master_modal(
@@ -18,10 +19,46 @@ pub(super) fn render_new_master_modal(
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
-    let body = div()
+    let mode = workspace.new_master_mode;
+    let is_ai_mode = mode == NewMasterMode::AiPrompt;
+    let selected_lang = workspace.new_master_language;
+    let is_loading = workspace.master_craft_loading;
+    let ai_configured = workspace.is_ai_configured();
+    let provider_name = workspace.active_provider_name();
+    let model_label = workspace.active_model_display_name();
+    let attachment_count = workspace.master_prompt_attachments.len();
+    let has_craft_input = workspace.master_prompt_has_text || attachment_count > 0;
+    let craft_error = workspace.master_craft_error.clone();
+
+    let mut body = div()
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(14.0))
+        // Creation mode switcher: Starter template vs Craft with AI
+        .child(render_segmented_switch_with_disabled(
+            [
+                SegmentedOption::new(
+                    "new-master-mode-template",
+                    "Starter template",
+                    NewMasterMode::Template,
+                ),
+                SegmentedOption::new(
+                    "new-master-mode-ai",
+                    "Craft with AI",
+                    NewMasterMode::AiPrompt,
+                ),
+            ],
+            mode,
+            SegmentedSize::LargeEqual,
+            is_loading,
+            theme,
+            cx,
+            |this, next_mode, _, cx| {
+                this.set_new_master_mode(next_mode, cx);
+                cx.notify();
+            },
+        ))
+        // Master CV name
         .child(
             div()
                 .flex()
@@ -29,10 +66,26 @@ pub(super) fn render_new_master_modal(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.secondary)
-                        .child("Master CV name"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.secondary)
+                                .child("Master CV name"),
+                        )
+                        .when(is_ai_mode, |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted)
+                                    .child("Optional"),
+                            )
+                        }),
                 )
                 .child(render_input_box(
                     workspace.master_title_input.clone(),
@@ -41,8 +94,8 @@ pub(super) fn render_new_master_modal(
                     cx,
                 )),
         )
-        .child({
-            let selected_lang = workspace.new_master_language;
+        // Language & template
+        .child(
             div()
                 .flex()
                 .flex_col()
@@ -54,7 +107,7 @@ pub(super) fn render_new_master_modal(
                         .text_color(theme.secondary)
                         .child("Language & template"),
                 )
-                .child(render_segmented_switch(
+                .child(render_segmented_switch_with_disabled(
                     [
                         SegmentedOption::new(
                             "new-master-lang-en",
@@ -69,77 +122,530 @@ pub(super) fn render_new_master_modal(
                     ],
                     selected_lang,
                     SegmentedSize::LargeEqual,
+                    is_loading,
                     theme,
                     cx,
                     |this, lang, _, cx| {
                         this.set_new_master_language(lang, cx);
                         cx.notify();
                     },
-                ))
-        })
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .items_start()
-                .gap(px(10.0))
-                .p(px(12.0))
-                .rounded(px(6.0))
-                .bg(theme.input)
-                .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
-                    IconName::Shield,
-                    16.0,
-                    theme.accent_icon,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(12.0))
-                        .line_height(px(17.0))
-                        .text_color(theme.secondary)
-                        .child("Your master CV stays protected — AI edits require your approval, with automatic recovery snapshots."),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .pt(px(10.0))
-                .child(render_button(
-                    "cancel-master-btn",
-                    "Cancel",
-                    None,
-                    ButtonVariant::Secondary,
-                    false,
-                    theme,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_dialog();
-                        cx.notify();
-                    }),
-                ))
-                .child(render_button(
-                    "submit-master-btn",
-                    "Create master CV",
-                    Some(IconName::Plus),
-                    ButtonVariant::Primary,
-                    false,
-                    theme,
-                    cx.listener(move |this, _, _, cx| {
-                        this.create_master_from_dialog(cx);
-                        cx.notify();
-                    }),
                 )),
         );
+
+    if is_ai_mode {
+        // Notes / WhatsApp messages prompt box
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.secondary)
+                                    .child("Notes, WhatsApp messages, or details"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted)
+                                    .child("Roles, education, skills, or courses"),
+                            ),
+                    )
+                    .child(render_multiline_input_box(
+                        workspace.master_prompt_input.clone(),
+                        112.0,
+                        theme,
+                        cx,
+                    )),
+            )
+            // Attached photos & certificates strip (single container, hairline rows)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.input)
+                    .border_1()
+                    .border_color(theme.border_soft)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .min_w_0()
+                                    .child(render_icon(IconName::Image, 15.0, theme.secondary))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .child("Photos & certificates"),
+                                    )
+                                    .when(attachment_count > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(theme.surface)
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.secondary)
+                                                .child(format!(
+                                                    "{attachment_count} / {MAX_CRAFT_IMAGES}"
+                                                )),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(attachment_count > 0, |row| {
+                                        row.child(render_button(
+                                            "clear-craft-photos-btn",
+                                            "Clear",
+                                            None,
+                                            ButtonVariant::Ghost,
+                                            is_loading,
+                                            theme,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clear_master_prompt_attachments();
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                    .child(render_button(
+                                        "attach-craft-photos-btn",
+                                        "Attach photos",
+                                        Some(IconName::Plus),
+                                        ButtonVariant::Secondary,
+                                        is_loading || attachment_count >= MAX_CRAFT_IMAGES,
+                                        theme,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.attach_master_prompt_images(cx);
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .when(attachment_count == 0, |box_el| {
+                        box_el.child(
+                            div()
+                                .px(px(12.0))
+                                .pb(px(10.0))
+                                .text_size(px(12.0))
+                                .line_height(px(17.0))
+                                .text_color(theme.muted)
+                                .child("Attach PNG, JPG, or WebP photos of certificates, diplomas, badges, or chat screenshots (up to 8 photos, 10 MB each)."),
+                        )
+                    })
+                    .when(attachment_count > 0, |box_el| {
+                        box_el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .border_t_1()
+                                .border_color(theme.border_soft)
+                                .children(workspace.master_prompt_attachments.iter().enumerate().map(
+                                    |(idx, item)| {
+                                        let item_id = item.id;
+                                        let name = item.attachment.file_name.clone();
+                                        let size_label =
+                                            format_attachment_size(item.attachment.size_bytes);
+                                        let is_last = idx + 1 == attachment_count;
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(10.0))
+                                            .px(px(12.0))
+                                            .py(px(6.0))
+                                            .when(!is_last, |row| {
+                                                row.border_b_1().border_color(theme.border_soft)
+                                            })
+                                            .hover(|s| s.bg(theme.hover))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(render_icon(
+                                                        IconName::Image,
+                                                        13.0,
+                                                        theme.secondary,
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(theme.text)
+                                                            .truncate()
+                                                            .child(name),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(px(11.0))
+                                                            .text_color(theme.muted)
+                                                            .child(size_label),
+                                                    ),
+                                            )
+                                            .child(render_icon_button(
+                                                format!("remove-craft-photo-{item_id}"),
+                                                IconName::Close,
+                                                "Remove photo",
+                                                is_loading,
+                                                theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.remove_master_prompt_attachment(item_id);
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                    },
+                                )),
+                        )
+                    }),
+            )
+            // AI provider readiness strip
+            .child(if ai_configured {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.input)
+                    .border_1()
+                    .border_color(theme.border_soft)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(render_icon(IconName::Sparkles, 14.0, theme.accent_icon))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.secondary)
+                                    .truncate()
+                                    .child(format!("Using {provider_name} · {model_label}")),
+                            ),
+                    )
+                    .child(render_button(
+                        "craft-ai-settings-btn",
+                        "Settings",
+                        Some(IconName::Settings),
+                        ButtonVariant::Ghost,
+                        is_loading,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_dialog();
+                            this.navigate_to(WorkspaceViewPage::Settings, cx);
+                            cx.notify();
+                        }),
+                    ))
+            } else {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.del_bg)
+                    .border_1()
+                    .border_color(theme.accent_border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.del_text)
+                            .child("Connect ChatGPT or add a Google Gemini API key in Settings to craft a CV with AI."),
+                    )
+                    .child(render_button(
+                        "craft-open-settings-btn",
+                        "Open Settings",
+                        Some(IconName::Settings),
+                        ButtonVariant::Secondary,
+                        false,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_dialog();
+                            this.navigate_to(WorkspaceViewPage::Settings, cx);
+                            cx.notify();
+                        }),
+                    ))
+            })
+            // Live progress indicator while crafting
+            .when(is_loading, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(theme.accent_soft)
+                        .border_1()
+                        .border_color(theme.accent_border)
+                        .child(render_icon(IconName::Sparkles, 15.0, theme.accent_icon))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.0))
+                                .line_height(px(17.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_text)
+                                .child(if attachment_count > 0 {
+                                    format!(
+                                        "Crafting your master CV with {provider_name} ({model_label}) and reading {attachment_count} attached {}…",
+                                        if attachment_count == 1 { "photo" } else { "photos" }
+                                    )
+                                } else {
+                                    format!(
+                                        "Crafting your master CV with {provider_name} ({model_label})…"
+                                    )
+                                }),
+                        ),
+                )
+            })
+            // Inline recoverable error banner
+            .when_some(craft_error, |el, err_msg| {
+                let show_settings_cta = crate::ai::is_ai_limit_error(&err_msg)
+                    || err_msg.contains("Settings")
+                    || err_msg.contains("reauthorize");
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(10.0))
+                        .p(px(12.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(theme.del_bg)
+                        .border_1()
+                        .border_color(theme.accent_border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .text_size(px(12.0))
+                                .line_height(px(17.0))
+                                .text_color(theme.del_text)
+                                .child(err_msg),
+                        )
+                        .when(show_settings_cta, |row| {
+                            row.child(render_button(
+                                "craft-error-settings-btn",
+                                "Open Settings",
+                                Some(IconName::Settings),
+                                ButtonVariant::Secondary,
+                                false,
+                                theme,
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_dialog();
+                                    this.navigate_to(WorkspaceViewPage::Settings, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        }),
+                )
+            })
+            // Zero-Trust privacy disclosure
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.input)
+                    .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
+                        IconName::Shield,
+                        16.0,
+                        theme.accent_icon,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.secondary)
+                            .child(if attachment_count > 0 {
+                                "Stray emails, phone numbers, and URLs are scrubbed from notes before sending. Attached photos are sent directly to your selected AI provider; avoid uploading IDs or private documents. Contact details stay local in Personal info."
+                            } else {
+                                "Stray emails, phone numbers, and URLs are scrubbed from notes before sending to AI. Personal contact details stay local in Personal info."
+                            }),
+                    ),
+            )
+            // Footer buttons (Craft with AI)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(6.0))
+                    .child(render_button(
+                        "cancel-master-btn",
+                        "Cancel",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_dialog();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_button(
+                        "craft-master-btn",
+                        if is_loading {
+                            "Crafting CV…"
+                        } else {
+                            "Craft master CV"
+                        },
+                        Some(if is_loading {
+                            IconName::Refresh
+                        } else {
+                            IconName::Sparkles
+                        }),
+                        ButtonVariant::Primary,
+                        is_loading || !ai_configured || !has_craft_input,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.craft_master_from_prompt(cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+    } else {
+        body = body
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.input)
+                    .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
+                        IconName::Shield,
+                        16.0,
+                        theme.accent_icon,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.secondary)
+                            .child("Your master CV stays protected — AI edits require your approval, with automatic recovery snapshots."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(10.0))
+                    .child(render_button(
+                        "cancel-master-btn",
+                        "Cancel",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_dialog();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_button(
+                        "submit-master-btn",
+                        "Create master CV",
+                        Some(IconName::Plus),
+                        ButtonVariant::Primary,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.create_master_from_dialog(cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+    }
+
+    let modal_desc = if is_ai_mode {
+        "Paste notes or WhatsApp messages and attach certificate photos to build a structured master CV."
+    } else {
+        "Build a complete career record. Tailored variations will branch from this source."
+    };
 
     modal_frame(
         workspace,
         "Create a master CV",
-        Some("Build a complete career record. Tailored variations will branch from this source."),
-        false,
+        Some(modal_desc),
+        is_ai_mode,
         theme,
         cx,
         body,

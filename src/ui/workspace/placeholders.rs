@@ -6,6 +6,22 @@ pub fn master_title(is_rtl: bool) -> &'static str {
     }
 }
 
+pub fn master_title_optional(is_rtl: bool) -> &'static str {
+    if is_rtl {
+        "اختياري — اتركه فارغاً للتسمية التلقائية"
+    } else {
+        "Optional — leave blank to auto-name from your prompt"
+    }
+}
+
+pub fn master_craft_prompt(is_rtl: bool) -> &'static str {
+    if is_rtl {
+        "الصق رسائل واتساب أو ملاحظاتك أو خبراتك ودوراتك أو أي تفاصيل تريد إضافتها للسيرة الذاتية…"
+    } else {
+        "Paste WhatsApp messages, rough career notes, roles, projects, or courses you want in your CV…"
+    }
+}
+
 pub fn rename_cv(is_rtl: bool) -> &'static str {
     if is_rtl {
         "اسم السيرة الذاتية"

@@ -54,24 +54,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
     let is_child = doc.parent_id.is_some();
     let is_rtl = doc.body.language.is_rtl();
     let proposals = workspace.active_proposals_slice();
-    let ats_detail = workspace.active_ats_score();
-    let stored_ats = doc.job_context.as_ref().and_then(|j| j.ats_match_score);
     let ai_running = workspace.ai_state.is_running;
-    let ai_for_this_doc = workspace.ai_state.target_doc_id == Some(doc.id);
-    let ai_error = if ai_for_this_doc {
-        workspace.ai_state.error.as_deref()
-    } else {
-        None
-    };
-    let ai_step = workspace.ai_state.step.as_str();
-    let ai_stream = workspace.ai_state.streamed_text.as_str();
-    let ai_summary = workspace.active_ai_summary();
-
-    // Proposals that target visibility toggles (rendered directly inside the review section)
-    let visibility_proposals: Vec<&UiProposal> = proposals
-        .iter()
-        .filter(|p| matches!(p.proposal, AiProposal::ToggleVisibility { .. }))
-        .collect();
 
     let pad_x = workspace.editor_padding_x();
     let can_split = workspace.can_show_split_preview();
@@ -103,70 +86,91 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        // Document kind line
+                        // Document kind line + quiet Close CV on right
                         .child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
+                                .justify_between()
+                                .flex_wrap()
                                 .gap(px(8.0))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.muted)
-                                .child(render_icon(
-                                    if is_child {
-                                        IconName::Branch
-                                    } else {
-                                        IconName::Shield
-                                    },
-                                    13.0,
-                                    if is_child {
-                                        theme.accent_icon
-                                    } else {
-                                        theme.secondary
-                                    },
-                                ))
-                                .child(if is_child {
-                                    "Tailored variation"
-                                } else {
-                                    "Master CV"
-                                })
-                                .child("·")
-                                .child(format!("{} sections", doc.body.sections.len()))
-                                .when(!is_child, |el| {
-                                    el.child(render_pill_badge(
-                                        "Snapshot-safe",
-                                        BadgeShape::Tag,
-                                        theme.accent_soft,
-                                        theme.accent_text,
-                                        theme.accent_border,
-                                    ))
-                                })
                                 .child(
-                                    div().ml(px(4.0)).child(render_segmented_switch(
-                                        [
-                                            SegmentedOption::new(
-                                                "editor-lang-en",
-                                                "EN",
-                                                CvLanguage::English,
-                                            ),
-                                            SegmentedOption::new(
-                                                "editor-lang-ar",
-                                                "عربي",
-                                                CvLanguage::Arabic,
-                                            ),
-                                        ],
-                                        doc.body.language,
-                                        SegmentedSize::ExtraSmall,
-                                        theme,
-                                        cx,
-                                        |this, lang, _, cx| {
-                                            this.set_active_document_language(lang, cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.muted)
+                                        .child(render_icon(
+                                            if is_child {
+                                                IconName::Branch
+                                            } else {
+                                                IconName::Shield
+                                            },
+                                            13.0,
+                                            if is_child {
+                                                theme.accent_icon
+                                            } else {
+                                                theme.secondary
+                                            },
+                                        ))
+                                        .child(if is_child {
+                                            "Tailored variation"
+                                        } else {
+                                            "Master CV"
+                                        })
+                                        .child("·")
+                                        .child(format!("{} sections", doc.body.sections.len()))
+                                        .when(!is_child, |el| {
+                                            el.child(render_pill_badge(
+                                                "Snapshot-safe",
+                                                BadgeShape::Tag,
+                                                theme.accent_soft,
+                                                theme.accent_text,
+                                                theme.accent_border,
+                                            ))
+                                        })
+                                        .child(div().ml(px(4.0)).child(render_segmented_switch(
+                                            [
+                                                SegmentedOption::new(
+                                                    "editor-lang-en",
+                                                    "EN",
+                                                    CvLanguage::English,
+                                                ),
+                                                SegmentedOption::new(
+                                                    "editor-lang-ar",
+                                                    "عربي",
+                                                    CvLanguage::Arabic,
+                                                ),
+                                            ],
+                                            doc.body.language,
+                                            SegmentedSize::ExtraSmall,
+                                            theme,
+                                            cx,
+                                            |this, lang, _, cx| {
+                                                this.set_active_document_language(lang, cx);
+                                                cx.notify();
+                                            },
+                                        ))),
+                                )
+                                .child(render_button(
+                                    "editor-close-cv-btn",
+                                    "Close CV",
+                                    Some(IconName::Close),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.close_active_document(cx);
+                                        cx.notify();
+                                    }),
+                                )),
                         )
-                        // Title + rename button
+                        // Title + inline rename action directly beside title
                         .child(
                             div()
                                 .flex()
@@ -176,11 +180,11 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .flex_1()
                                         .min_w_0()
                                         .text_size(px(24.0))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme.text)
+                                        .truncate()
                                         .child(doc.title.clone()),
                                 )
                                 .child(div().flex_shrink_0().child(render_icon_button(
@@ -396,532 +400,11 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                     }),
                 )),
         )
-        // Live AI Progress / Error Banner
-        .when((ai_for_this_doc && ai_running) || ai_error.is_some(), |el| {
-            el.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .p(px(14.0))
-                    .rounded(px(RADIUS_LG))
-                    .bg(if ai_error.is_some() {
-                        theme.del_bg
-                    } else {
-                        theme.surface
-                    })
-                    .border_1()
-                    .border_color(if ai_error.is_some() {
-                        theme.del_text
-                    } else {
-                        theme.accent_border
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div().flex_shrink_0().pt(px(2.0)).child(render_icon(
-                                            if ai_error.is_some() {
-                                                IconName::Shield
-                                            } else {
-                                                IconName::Sparkles
-                                            },
-                                            16.0,
-                                            if ai_error.is_some() {
-                                                theme.del_text
-                                            } else {
-                                                theme.accent_icon
-                                            },
-                                        )),
-                                    )
-                                    .child({
-                                        let is_limit =
-                                            ai_error.is_some_and(crate::ai::is_ai_limit_error);
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(3.0))
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(if ai_error.is_some() {
-                                                        theme.del_text
-                                                    } else {
-                                                        theme.text
-                                                    })
-                                                    .child(if is_limit {
-                                                        "API limit reached".to_string()
-                                                    } else if let Some(err) = ai_error {
-                                                        format!("AI run failed: {err}")
-                                                    } else {
-                                                        ai_step.to_string()
-                                                    }),
-                                            )
-                                            .when(is_limit, |el| {
-                                                el.child(
-                                                    div()
-                                                        .w_full()
-                                                        .min_w_0()
-                                                        .text_size(px(12.0))
-                                                        .line_height(px(17.5))
-                                                        .text_color(theme.text)
-                                                        .child(
-                                                            ai_error
-                                                                .unwrap_or_default()
-                                                                .to_string(),
-                                                        ),
-                                                )
-                                            })
-                                    }),
-                            )
-                            .when(!ai_running, |hdr| {
-                                let is_limit =
-                                    ai_error.is_some_and(crate::ai::is_ai_limit_error);
-                                let is_usage_limit = workspace.active_provider
-                                    == AiProviderKind::ChatGpt
-                                    && is_limit;
-                                hdr.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when(is_limit, |actions| {
-                                            actions.child(render_button(
-                                                "editor-limit-settings-btn",
-                                                "Switch model",
-                                                Some(IconName::Settings),
-                                                ButtonVariant::Secondary,
-                                                false,
-                                                theme,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.navigate_to(
-                                                        WorkspaceViewPage::Settings,
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                }),
-                                            ))
-                                        })
-                                        .when(is_usage_limit, |actions| {
-                                            actions.child(render_button(
-                                                "editor-manage-usage-btn",
-                                                "Manage usage",
-                                                Some(IconName::Shield),
-                                                ButtonVariant::Primary,
-                                                false,
-                                                theme,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.open_chatgpt_usage_settings();
-                                                    cx.notify();
-                                                }),
-                                            ))
-                                        })
-                                        .child(render_icon_button(
-                                            "dismiss-ai-err-btn",
-                                            IconName::Close,
-                                            "Dismiss",
-                                            false,
-                                            theme,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.ai_state.error = None;
-                                                cx.notify();
-                                            }),
-                                        )),
-                                )
-                            }),
-                    )
-                    .when(ai_running && !ai_stream.trim().is_empty(), |card| {
-                        let snippet: String = ai_stream
-                            .chars()
-                            .rev()
-                            .take(220)
-                            .collect::<String>()
-                            .chars()
-                            .rev()
-                            .collect();
-                        card.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .p(px(8.0))
-                                .rounded(px(RADIUS_SM))
-                                .bg(theme.input)
-                                .text_size(px(12.0))
-                                .line_height(px(17.0))
-                                .text_color(theme.secondary)
-                                .child(snippet),
-                        )
-                    }),
-            )
-        })
-        // ATS Alignment Score Card (variations only)
-        .when(is_child && (ats_detail.is_some() || stored_ats.is_some()), |el| {
-            let numeric = ats_detail
-                .as_ref()
-                .map(|s| s.score)
-                .or(stored_ats)
-                .unwrap_or(0);
-            let is_high = numeric >= 75;
-            el.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .p(px(16.0))
-                    .rounded(px(RADIUS_LG))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(div().flex_shrink_0().child(render_icon(IconName::Search, 16.0, theme.accent_icon)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(theme.text)
-                                            .child("ATS keyword alignment"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
-                                    .rounded(px(RADIUS_SM))
-                                    .bg(if is_high {
-                                        theme.add_bg
-                                    } else {
-                                        theme.accent_soft
-                                    })
-                                    .text_color(if is_high {
-                                        theme.add_text
-                                    } else {
-                                        theme.accent_text
-                                    })
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(format!("{numeric}% match")),
-                            ),
-                    )
-                    .when_some(ats_detail, |card, score| {
-                        card.when(!score.matched_keywords.is_empty(), |c| {
-                            c.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.muted)
-                                            .child("Matched:"),
-                                    )
-                                    .children(score.matched_keywords.iter().map(|kw| {
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(theme.add_bg)
-                                            .text_color(theme.add_text)
-                                            .text_size(px(11.0))
-                                            .child(kw.clone())
-                                    })),
-                            )
-                        })
-                        .when(!score.missing_keywords.is_empty(), |c| {
-                            c.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.muted)
-                                            .child("Missing:"),
-                                    )
-                                    .children(score.missing_keywords.iter().map(|kw| {
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(RADIUS_SM))
-                                            .bg(theme.del_bg)
-                                            .text_color(theme.del_text)
-                                            .text_size(px(11.0))
-                                            .child(kw.clone())
-                                    })),
-                            )
-                        })
-                    }),
-            )
-        })
-        // AI Reasoning Summary Card (end-of-run explanation for the user)
+        // AI progress/error, ATS alignment, reasoning summary, and pending proposal banner
         .when_some(
-            if !ai_running {
-                ai_summary
-            } else {
-                None
-            },
-            |el, summary_text| {
-                el.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .p(px(16.0))
-                        .rounded(px(RADIUS_LG))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div().flex_shrink_0().child(render_icon(
-                                                IconName::Sparkles,
-                                                16.0,
-                                                theme.accent_icon,
-                                            )),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(theme.text)
-                                                .child(if is_child {
-                                                    "AI tailoring reasoning"
-                                                } else {
-                                                    "AI edit summary"
-                                                }),
-                                        ),
-                                )
-                                .child(div().flex_shrink_0().child(render_icon_button(
-                                    "dismiss-ai-summary-btn",
-                                    IconName::Close,
-                                    "Dismiss reasoning",
-                                    false,
-                                    theme,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dismiss_active_ai_summary();
-                                        cx.notify();
-                                    }),
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .children(
-                                    summary_text
-                                        .lines()
-                                        .map(str::trim)
-                                        .filter(|l| !l.is_empty())
-                                        .map(str::to_string)
-                                        .map(|line| {
-                                    let is_heading = line.ends_with(':')
-                                        && !line.starts_with('•')
-                                        && !line.starts_with('-');
-                                    let is_bullet = line.starts_with('•')
-                                        || line.starts_with("- ")
-                                        || line.starts_with("* ");
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .when(is_bullet, |d| d.pl(px(8.0)))
-                                        .when(is_heading, |d| d.pt(px(4.0)))
-                                        .text_size(px(13.0))
-                                        .line_height(px(18.5))
-                                        .font_weight(if is_heading {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(if is_heading {
-                                            theme.text
-                                        } else {
-                                            theme.secondary
-                                        })
-                                        .child(line)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .pt(px(6.0))
-                                .border_t_1()
-                                .border_color(theme.border_soft)
-                                .text_size(px(11.0))
-                                .line_height(px(16.0))
-                                .text_color(theme.muted)
-                                .child(if is_child {
-                                    "Removed items are hidden from this variation's PDF and stay safely preserved in your Master CV."
-                                } else {
-                                    "Every proposal requires your explicit approval. Restore any previous version anytime in Settings."
-                                }),
-                        ),
-                )
-            },
+            render_ai_review_panels(workspace, doc, false, theme, cx),
+            |el, panels| el.child(panels),
         )
-        // Review banner (when proposals exist)
-        .when(!proposals.is_empty(), |el| {
-            let mut review_stack = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
-            review_stack = review_stack.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(12.0))
-                    .p(px(14.0))
-                    .rounded(px(RADIUS_LG))
-                    .bg(theme.accent_soft)
-                    .border_1()
-                    .border_color(theme.accent_border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(200.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(div().flex_shrink_0().child(render_icon(IconName::Sparkles, 20.0, theme.accent_icon)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.accent_text)
-                                            .child(format!(
-                                                "{} suggested {} to review",
-                                                proposals.len(),
-                                                if proposals.len() == 1 {
-                                                    "change"
-                                                } else {
-                                                    "changes"
-                                                }
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.secondary)
-                                            .child("Suggestions · Nothing changes until you accept."),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(render_button(
-                                "dismiss-all-proposals-btn",
-                                "Dismiss all",
-                                None,
-                                ButtonVariant::Ghost,
-                                false,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.dismiss_all_proposals();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(render_button(
-                                "accept-all-proposals-btn",
-                                "Accept all",
-                                Some(IconName::Check),
-                                ButtonVariant::Primary,
-                                false,
-                                theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.accept_all_proposals(cx);
-                                    cx.notify();
-                                }),
-                            )),
-                    ),
-            );
-
-            // Render any ToggleVisibility proposals directly beneath the review banner
-            for &prop in &visibility_proposals {
-                let label = match prop.proposal {
-                    AiProposal::ToggleVisibility { enabled: false, .. } => {
-                        "RECOMMENDED REMOVAL · HIDE FROM PDF"
-                    }
-                    AiProposal::ToggleVisibility { enabled: true, .. } => {
-                        "RECOMMENDED RESTORE · INCLUDE IN PDF"
-                    }
-                    _ => "VISIBILITY PROPOSAL",
-                };
-                review_stack = review_stack
-                    .child(render_proposal_card(workspace, prop, label, is_rtl, theme, cx));
-            }
-
-            el.child(review_stack)
-        })
         // Section list header
         .child(
             div()
@@ -1020,6 +503,595 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                         }),
                 ),
         )
+}
+
+/// Shared AI review panel stack (progress/error banner, ATS alignment card,
+/// AI reasoning summary, and pending proposal review cards) used by both the
+/// structured CV editor and the full-page PDF editor.
+///
+/// When `include_all_proposals` is `false` (structured editor), only visibility
+/// toggle proposals are listed here while bullet/summary/skill proposals render
+/// inline inside their section cards. When `true` (full-page PDF editor), every
+/// pending proposal is listed here so users can edit, accept, or revert them
+/// directly above the live sheet.
+pub fn render_ai_review_panels(
+    workspace: &WorkspaceView,
+    doc: &CvDocument,
+    include_all_proposals: bool,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Option<Div> {
+    let is_child = doc.parent_id.is_some();
+    let is_rtl = doc.body.language.is_rtl();
+    let proposals = workspace.active_proposals_slice();
+    let ats_detail = workspace.active_ats_score();
+    let stored_ats = doc.job_context.as_ref().and_then(|j| j.ats_match_score);
+    let ai_running = workspace.ai_state.is_running;
+    let ai_for_this_doc = workspace.ai_state.target_doc_id == Some(doc.id);
+    let ai_error = if ai_for_this_doc {
+        workspace.ai_state.error.as_deref()
+    } else {
+        None
+    };
+    let ai_step = workspace.ai_state.step.as_str();
+    let ai_stream = workspace.ai_state.streamed_text.as_str();
+    let ai_summary = workspace.active_ai_summary();
+
+    let show_progress = (ai_for_this_doc && ai_running) || ai_error.is_some();
+    let show_ats = is_child && (ats_detail.is_some() || stored_ats.is_some());
+    let show_summary = !ai_running && ai_summary.is_some();
+    let show_proposals = !proposals.is_empty();
+
+    if !show_progress && !show_ats && !show_summary && !show_proposals {
+        return None;
+    }
+
+    let listed_proposals: Vec<&UiProposal> = if include_all_proposals {
+        proposals.iter().collect()
+    } else {
+        proposals
+            .iter()
+            .filter(|p| matches!(p.proposal, AiProposal::ToggleVisibility { .. }))
+            .collect()
+    };
+
+    Some(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            // Live AI Progress / Error Banner
+            .when(show_progress, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .p(px(14.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(if ai_error.is_some() {
+                            theme.del_bg
+                        } else {
+                            theme.surface
+                        })
+                        .border_1()
+                        .border_color(if ai_error.is_some() {
+                            theme.del_text
+                        } else {
+                            theme.accent_border
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div().flex_shrink_0().pt(px(2.0)).child(render_icon(
+                                                if ai_error.is_some() {
+                                                    IconName::Shield
+                                                } else {
+                                                    IconName::Sparkles
+                                                },
+                                                16.0,
+                                                if ai_error.is_some() {
+                                                    theme.del_text
+                                                } else {
+                                                    theme.accent_icon
+                                                },
+                                            )),
+                                        )
+                                        .child({
+                                            let is_limit =
+                                                ai_error.is_some_and(crate::ai::is_ai_limit_error);
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .text_size(px(13.0))
+                                                        .font_weight(FontWeight::BOLD)
+                                                        .text_color(if ai_error.is_some() {
+                                                            theme.del_text
+                                                        } else {
+                                                            theme.text
+                                                        })
+                                                        .child(if is_limit {
+                                                            "API limit reached".to_string()
+                                                        } else if let Some(err) = ai_error {
+                                                            format!("AI run failed: {err}")
+                                                        } else {
+                                                            ai_step.to_string()
+                                                        }),
+                                                )
+                                                .when(is_limit, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .text_size(px(12.0))
+                                                            .line_height(px(17.5))
+                                                            .text_color(theme.text)
+                                                            .child(
+                                                                ai_error
+                                                                    .unwrap_or_default()
+                                                                    .to_string(),
+                                                            ),
+                                                    )
+                                                })
+                                        }),
+                                )
+                                .when(!ai_running, |hdr| {
+                                    let is_limit =
+                                        ai_error.is_some_and(crate::ai::is_ai_limit_error);
+                                    let is_usage_limit = workspace.active_provider
+                                        == AiProviderKind::ChatGpt
+                                        && is_limit;
+                                    hdr.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .when(is_limit, |actions| {
+                                                actions.child(render_button(
+                                                    "editor-limit-settings-btn",
+                                                    "Switch model",
+                                                    Some(IconName::Settings),
+                                                    ButtonVariant::Secondary,
+                                                    false,
+                                                    theme,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.navigate_to(
+                                                            WorkspaceViewPage::Settings,
+                                                            cx,
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                            })
+                                            .when(is_usage_limit, |actions| {
+                                                actions.child(render_button(
+                                                    "editor-manage-usage-btn",
+                                                    "Manage usage",
+                                                    Some(IconName::Shield),
+                                                    ButtonVariant::Primary,
+                                                    false,
+                                                    theme,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.open_chatgpt_usage_settings();
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                            })
+                                            .child(render_icon_button(
+                                                "dismiss-ai-err-btn",
+                                                IconName::Close,
+                                                "Dismiss",
+                                                false,
+                                                theme,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.ai_state.error = None;
+                                                    cx.notify();
+                                                }),
+                                            )),
+                                    )
+                                }),
+                        )
+                        .when(ai_running && !ai_stream.trim().is_empty(), |card| {
+                            let snippet: String = ai_stream
+                                .chars()
+                                .rev()
+                                .take(220)
+                                .collect::<String>()
+                                .chars()
+                                .rev()
+                                .collect();
+                            card.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .p(px(8.0))
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(theme.input)
+                                    .text_size(px(12.0))
+                                    .line_height(px(17.0))
+                                    .text_color(theme.secondary)
+                                    .child(snippet),
+                            )
+                        }),
+                )
+            })
+            // ATS Alignment Score Card (variations only)
+            .when(show_ats, |el| {
+                let numeric = ats_detail
+                    .as_ref()
+                    .map(|s| s.score)
+                    .or(stored_ats)
+                    .unwrap_or(0);
+                let is_high = numeric >= 75;
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .p(px(16.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(div().flex_shrink_0().child(render_icon(
+                                            IconName::Search,
+                                            16.0,
+                                            theme.accent_icon,
+                                        )))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme.text)
+                                                .child("ATS keyword alignment"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(3.0))
+                                        .rounded(px(RADIUS_SM))
+                                        .bg(if is_high {
+                                            theme.add_bg
+                                        } else {
+                                            theme.accent_soft
+                                        })
+                                        .text_color(if is_high {
+                                            theme.add_text
+                                        } else {
+                                            theme.accent_text
+                                        })
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(format!("{numeric}% match")),
+                                ),
+                        )
+                        .when_some(ats_detail, |card, score| {
+                            card.when(!score.matched_keywords.is_empty(), |c| {
+                                c.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.muted)
+                                                .child("Matched:"),
+                                        )
+                                        .children(score.matched_keywords.iter().map(|kw| {
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(theme.add_bg)
+                                                .text_color(theme.add_text)
+                                                .text_size(px(11.0))
+                                                .child(kw.clone())
+                                        })),
+                                )
+                            })
+                            .when(!score.missing_keywords.is_empty(), |c| {
+                                c.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.muted)
+                                                .child("Missing:"),
+                                        )
+                                        .children(score.missing_keywords.iter().map(|kw| {
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(RADIUS_SM))
+                                                .bg(theme.del_bg)
+                                                .text_color(theme.del_text)
+                                                .text_size(px(11.0))
+                                                .child(kw.clone())
+                                        })),
+                                )
+                            })
+                        }),
+                )
+            })
+            // AI Reasoning Summary Card
+            .when_some(if show_summary { ai_summary } else { None }, |el, summary_text| {
+                el.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .p(px(16.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(div().flex_shrink_0().child(render_icon(
+                                            IconName::Sparkles,
+                                            16.0,
+                                            theme.accent_icon,
+                                        )))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(theme.text)
+                                                .child(if is_child {
+                                                    "AI tailoring reasoning"
+                                                } else {
+                                                    "AI edit summary"
+                                                }),
+                                        ),
+                                )
+                                .child(div().flex_shrink_0().child(render_icon_button(
+                                    "dismiss-ai-summary-btn",
+                                    IconName::Close,
+                                    "Dismiss reasoning",
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dismiss_active_ai_summary();
+                                        cx.notify();
+                                    }),
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .children(
+                                    summary_text
+                                        .lines()
+                                        .map(str::trim)
+                                        .filter(|l| !l.is_empty())
+                                        .map(str::to_string)
+                                        .map(|line| {
+                                            let is_heading = line.ends_with(':')
+                                                && !line.starts_with('•')
+                                                && !line.starts_with('-');
+                                            let is_bullet = line.starts_with('•')
+                                                || line.starts_with("- ")
+                                                || line.starts_with("* ");
+                                            div()
+                                                .w_full()
+                                                .min_w_0()
+                                                .when(is_bullet, |d| d.pl(px(8.0)))
+                                                .when(is_heading, |d| d.pt(px(4.0)))
+                                                .text_size(px(13.0))
+                                                .line_height(px(18.5))
+                                                .font_weight(if is_heading {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(if is_heading {
+                                                    theme.text
+                                                } else {
+                                                    theme.secondary
+                                                })
+                                                .child(line)
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pt(px(6.0))
+                                .border_t_1()
+                                .border_color(theme.border_soft)
+                                .text_size(px(11.0))
+                                .line_height(px(16.0))
+                                .text_color(theme.muted)
+                                .child(if is_child {
+                                    "Removed items are hidden from this variation's PDF and stay safely preserved in your Master CV."
+                                } else {
+                                    "Every proposal requires your explicit approval. Restore any previous version anytime in Settings."
+                                }),
+                        ),
+                )
+            })
+            // Pending AI Proposals Review Banner + Cards
+            .when(show_proposals, |el| {
+                let mut review_stack = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
+                review_stack = review_stack.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(12.0))
+                        .p(px(14.0))
+                        .rounded(px(RADIUS_LG))
+                        .bg(theme.accent_soft)
+                        .border_1()
+                        .border_color(theme.accent_border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(div().flex_shrink_0().child(render_icon(
+                                    IconName::Sparkles,
+                                    20.0,
+                                    theme.accent_icon,
+                                )))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.accent_text)
+                                                .child(format!(
+                                                    "{} suggested {} to review",
+                                                    proposals.len(),
+                                                    if proposals.len() == 1 {
+                                                        "change"
+                                                    } else {
+                                                        "changes"
+                                                    }
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(theme.secondary)
+                                                .child(
+                                                    "Suggestions · Nothing changes until you accept.",
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(render_button(
+                                    "dismiss-all-proposals-btn",
+                                    "Dismiss all",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dismiss_all_proposals();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(render_button(
+                                    "accept-all-proposals-btn",
+                                    "Accept all",
+                                    Some(IconName::Check),
+                                    ButtonVariant::Primary,
+                                    false,
+                                    theme,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.accept_all_proposals(cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                );
+
+                for &prop in &listed_proposals {
+                    let label = match &prop.proposal {
+                        AiProposal::ToggleVisibility { enabled: false, .. } => {
+                            "RECOMMENDED REMOVAL · HIDE FROM PDF"
+                        }
+                        AiProposal::ToggleVisibility { enabled: true, .. } => {
+                            "RECOMMENDED RESTORE · INCLUDE IN PDF"
+                        }
+                        AiProposal::BulletRewrite { .. } => "SUGGESTED BULLET REWRITE",
+                        AiProposal::SummaryRewrite { .. } => "SUGGESTED SUMMARY REWRITE",
+                        AiProposal::SkillReorder { .. } => "SUGGESTED SKILLS REORDER",
+                    };
+                    review_stack = review_stack
+                        .child(render_proposal_card(workspace, prop, label, is_rtl, theme, cx));
+                }
+
+                el.child(review_stack)
+            }),
+    )
 }
 
 fn render_proposal_card(
@@ -1919,7 +1991,7 @@ fn render_section_content(
             let summary_sec_id_card = sec.id;
             let hover_border = theme.border_control;
             let proposal = workspace
-                .find_proposal_for_item(sec.id, text)
+                .find_proposal_for_item(sec.id)
                 .filter(|p| matches!(p.proposal, AiProposal::SummaryRewrite { .. }));
 
             div()
@@ -1991,7 +2063,7 @@ fn render_section_content(
                 .when_some(proposal, |el, prop| {
                     el.child(render_proposal_card(
                         workspace,
-                        &prop,
+                        prop,
                         "SUMMARY PROPOSAL",
                         is_rtl,
                         theme,
@@ -2080,7 +2152,7 @@ fn render_section_content(
                 let cat_id_edit = cat.id;
                 let cat_visible = sec.enabled && cat.enabled;
                 let proposal = workspace
-                    .find_proposal_for_item(cat.id, "")
+                    .find_proposal_for_item(cat.id)
                     .filter(|p| matches!(p.proposal, AiProposal::SkillReorder { .. }));
 
                 let cat_drag_kind = EditorDragKind::SkillCategory {
@@ -2287,7 +2359,7 @@ fn render_section_content(
                 if let Some(prop) = proposal {
                     cat_block = cat_block.child(render_proposal_card(
                         workspace,
-                        &prop,
+                        prop,
                         "SKILL REORDER PROPOSAL",
                         is_rtl,
                         theme,
@@ -2391,7 +2463,6 @@ fn render_section_content(
         }
     }
 }
-#[allow(clippy::too_many_arguments)]
 fn render_timeline_entry(
     workspace: &WorkspaceView,
     sec: &CvSection,
@@ -2790,7 +2861,6 @@ fn render_timeline_entry(
     wrap_drag_slot(workspace, entry.id, entry_target_move, container, cx)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_bullet_row(
     workspace: &WorkspaceView,
     sec: &CvSection,
@@ -2804,7 +2874,7 @@ fn render_bullet_row(
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let proposal = workspace
-        .find_proposal_for_item(item.id, &item.text)
+        .find_proposal_for_item(item.id)
         .filter(|p| matches!(p.proposal, AiProposal::BulletRewrite { .. }));
     let sec_id = sec.id;
     let item_id_chk = item.id;
@@ -2998,7 +3068,7 @@ fn render_bullet_row(
     if let Some(prop) = proposal {
         block = block.child(render_proposal_card(
             workspace,
-            &prop,
+            prop,
             "AI PROPOSAL",
             is_rtl,
             theme,

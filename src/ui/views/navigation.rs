@@ -3,6 +3,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
+use crate::contracts::{CvDocument, DocumentId};
 use crate::ui::components::ui::{
     IconName, el_id, render_brand_logo_badge, render_icon, tooltip_view,
 };
@@ -19,23 +20,19 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
     let anim_gen = workspace.sidebar_anim_gen;
     let current_view = workspace.current_view;
     let total_docs = workspace.documents.len();
-    let pending_proposals = workspace.active_proposals().len();
-    let enabled_skills = workspace
-        .active_skills()
-        .iter()
-        .filter(|s| s.enabled)
-        .count();
+    let pending_proposals = workspace.active_proposals_slice().len();
+    let enabled_skills = workspace.enabled_skills_count();
     let ai_running = workspace.ai_state.is_running;
     let is_compact = workspace.viewport_width < 1020.0;
     let brand_cv_accent = theme.brand_badge_accent;
 
-    let library_active = matches!(
+    let open_docs = workspace.open_documents();
+    let on_cv_view = matches!(
         current_view,
-        WorkspaceViewPage::Library
-            | WorkspaceViewPage::Editor
-            | WorkspaceViewPage::Preview
-            | WorkspaceViewPage::Privacy
+        WorkspaceViewPage::Editor | WorkspaceViewPage::Preview | WorkspaceViewPage::Privacy
     );
+    let library_active = current_view == WorkspaceViewPage::Library
+        || (on_cv_view && open_docs.is_empty());
 
     let header = if expanded {
         div()
@@ -155,6 +152,24 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                     cx.notify();
                 }),
             ))
+            .when(!open_docs.is_empty(), |el| {
+                el.child(
+                    div()
+                        .ml(px(14.0))
+                        .pl(px(8.0))
+                        .my(px(4.0))
+                        .border_l_1()
+                        .border_color(theme.border_soft)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(open_docs.iter().map(|doc| {
+                            let is_active_doc =
+                                on_cv_view && workspace.active_doc_id == Some(doc.id);
+                            render_open_doc_nav_item(doc, is_active_doc, theme, cx)
+                        })),
+                )
+            })
             .child(render_nav_item(
                 "nav-jobs",
                 "Job discovery",
@@ -220,7 +235,8 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.accent_text)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                        let target = this.primary_cv_view();
+                                        this.navigate_to(target, cx);
                                         cx.notify();
                                     }))
                                     .child(render_icon(IconName::Sparkles, 12.0, theme.accent_icon))
@@ -388,6 +404,19 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                     cx.notify();
                 }),
             ))
+            .when(!open_docs.is_empty(), |el| {
+                el.children(open_docs.iter().map(|doc| {
+                    let doc_id = doc.id;
+                    let is_active_doc = on_cv_view && workspace.active_doc_id == Some(doc_id);
+                    let icon = if doc.is_child() {
+                        IconName::Branch
+                    } else {
+                        IconName::File
+                    };
+                    let tip: SharedString = format!("Open CV: {}", doc.title).into();
+                    render_rail_open_doc_icon(doc_id, icon, is_active_doc, tip, theme, cx)
+                }))
+            })
             .child(render_rail_nav_icon(
                 "rail-nav-jobs",
                 IconName::Briefcase,
@@ -448,7 +477,8 @@ pub fn render_sidebar(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>
                         .tooltip(move |_window, cx| tooltip_view(ai_tip.clone(), cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.ai_state.is_running {
-                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                let target = this.primary_cv_view();
+                                this.navigate_to(target, cx);
                                 cx.notify();
                             }
                         }))
@@ -636,6 +666,173 @@ fn render_rail_nav_icon(
         ))
 }
 
+fn render_rail_open_doc_icon(
+    doc_id: DocumentId,
+    icon: IconName,
+    is_active: bool,
+    tooltip_text: SharedString,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Stateful<Div> {
+    let focus_ring = theme.focus_ring;
+    let hover_bg = theme.hover;
+    let active_bg = theme.surface_elevated;
+
+    div()
+        .id(el_id(format!("rail-open-doc-{doc_id}")))
+        .cursor_pointer()
+        .w(px(32.0))
+        .h(px(30.0))
+        .rounded(px(RADIUS_MD))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(if is_active {
+            theme.accent_soft
+        } else {
+            theme.surface
+        })
+        .border_1()
+        .border_color(if is_active {
+            theme.accent_border
+        } else {
+            theme.border_soft
+        })
+        .when(is_active, |el| {
+            el.hover(move |s| s.border_color(focus_ring))
+        })
+        .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
+        .active(move |s| s.bg(active_bg))
+        .tooltip(move |_window, cx| tooltip_view(tooltip_text.clone(), cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.switch_to_open_document(doc_id, cx);
+            cx.notify();
+        }))
+        .child(render_icon(
+            icon,
+            14.0,
+            if is_active {
+                theme.accent_icon
+            } else {
+                theme.secondary
+            },
+        ))
+}
+
+fn render_open_doc_nav_item(
+    doc: &CvDocument,
+    is_active: bool,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Stateful<Div> {
+    let doc_id = doc.id;
+    let close_doc_id = doc.id;
+    let icon = if doc.is_child() {
+        IconName::Branch
+    } else {
+        IconName::File
+    };
+    let title_tip: SharedString = doc.title.clone().into();
+    let hover_bg = theme.hover;
+    let close_hover_bg = theme.del_bg;
+    let close_hover_border = theme.accent_border;
+    let close_active_bg = theme.surface_elevated;
+    let close_icon_fg = if is_active {
+        theme.secondary
+    } else {
+        theme.muted
+    };
+
+    div()
+        .id(el_id(format!("nav-open-doc-{doc_id}")))
+        .cursor_pointer()
+        .w_full()
+        .min_w_0()
+        .h(px(32.0))
+        .pl(px(7.0))
+        .pr(px(4.0))
+        .rounded(px(RADIUS_MD))
+        .bg(if is_active {
+            theme.hover
+        } else {
+            theme.transparent
+        })
+        .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.bg(theme.surface_elevated))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .tooltip(move |_window, cx| tooltip_view(title_tip.clone(), cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.switch_to_open_document(doc_id, cx);
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .overflow_hidden()
+                .child(div().flex_shrink_0().child(render_icon(
+                    icon,
+                    13.0,
+                    if is_active {
+                        theme.accent_icon
+                    } else {
+                        theme.secondary
+                    },
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(TEXT_SM))
+                        .font_weight(if is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_active {
+                            theme.text
+                        } else {
+                            theme.secondary
+                        })
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(doc.title.clone()),
+                ),
+        )
+        .child(
+            div()
+                .id(el_id(format!("nav-open-doc-close-{close_doc_id}")))
+                .cursor_pointer()
+                .flex_shrink_0()
+                .size(px(24.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.transparent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(close_hover_bg).border_color(close_hover_border))
+                .active(move |s| s.bg(close_active_bg))
+                .tooltip(|_window, cx| tooltip_view("Close document", cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_open_document(close_doc_id, cx);
+                    cx.notify();
+                }))
+                .child(render_icon(IconName::Close, 12.0, close_icon_fg)),
+        )
+}
+
 fn render_nav_item(
     id: &'static str,
     label: &'static str,
@@ -660,6 +857,7 @@ fn render_nav_item(
             theme.transparent
         })
         .hover(|s| s.bg(theme.hover))
+        .active(|s| s.bg(theme.surface_elevated))
         .on_click(on_click)
         .child(
             div()

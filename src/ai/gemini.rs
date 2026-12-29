@@ -31,8 +31,8 @@ use crate::ai::chatgpt::{
 };
 use crate::contracts::{
     AiConfig, AiEvent, AiEventSink, AiOrchestrator, AiProposal, AtsScore, DEFAULT_GEMINI_MODEL,
-    GEMINI_API_BASE_URL, InlineRewriteRequest, ItemId, ModelInfo, ScopedAiEditRequest,
-    ScrubbedPayload, SkillRegistry, VariationOutcome, VariationRequest,
+    GEMINI_API_BASE_URL, InlineRewriteRequest, ItemId, ModelInfo, PromptImageAttachment,
+    ScopedAiEditRequest, ScrubbedPayload, SkillRegistry, VariationOutcome, VariationRequest,
 };
 
 /// Official Google Gemini REST API client.
@@ -670,11 +670,32 @@ impl AiOrchestrator for GeminiClient {
         system_prompt: String,
         user_prompt: String,
     ) -> Result<String> {
+        self.complete_multimodal_structured_prompt(system_prompt, user_prompt, Vec::new())
+            .await
+    }
+
+    async fn complete_multimodal_structured_prompt(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+        images: Vec<PromptImageAttachment>,
+    ) -> Result<String> {
         let cfg = self.config();
         let api_key = Self::require_api_key(&cfg)?;
         let base_url = Self::resolved_base_url(&cfg);
         let model = Self::resolved_model(&cfg);
         let url = format!("{base_url}/models/{model}:generateContent");
+
+        let mut parts = Vec::with_capacity(1 + images.len());
+        parts.push(serde_json::json!({ "text": user_prompt }));
+        for image in &images {
+            parts.push(serde_json::json!({
+                "inlineData": {
+                    "mimeType": image.mime_type,
+                    "data": image.base64_data
+                }
+            }));
+        }
 
         let body = serde_json::json!({
             "systemInstruction": {
@@ -682,7 +703,7 @@ impl AiOrchestrator for GeminiClient {
             },
             "contents": [{
                 "role": "user",
-                "parts": [{ "text": user_prompt }]
+                "parts": parts
             }],
             "generationConfig": {
                 "temperature": 0.2,
@@ -1341,5 +1362,101 @@ mod tests {
         assert!(msg.contains("gemini-2.5-flash"), "got: {msg}");
         assert!(msg.contains("~45s"), "got: {msg}");
         assert!(crate::ai::is_ai_limit_error(&msg));
+    }
+
+    #[tokio::test]
+    async fn complete_multimodal_structured_prompt_sends_inline_data_images() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_srv = captured.clone();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::with_capacity(8192);
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+            let body_start = header_end.unwrap_or(buf.len());
+            *captured_srv.lock().unwrap() = String::from_utf8_lossy(&buf[body_start..]).to_string();
+
+            let resp_body = serde_json::json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [{
+                            "text": r#"{"suggested_title":"Cloud Engineer Master","sections":[{"title":"Certifications","kind":"simple_bullet_list","items":["AWS Solutions Architect — AWS (2025)"]}]}"#
+                        }]
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            socket.write_all(resp.as_bytes()).await.expect("write");
+        });
+
+        let cfg = AiConfig {
+            gemini_base_url: format!("http://{addr}"),
+            gemini_api_key: Some("test-gemini-key".to_string()),
+            gemini_model: "gemini-2.5-flash".to_string(),
+            ..AiConfig::default()
+        };
+        let client = GeminiClient::new(cfg);
+
+        let reply = client
+            .complete_multimodal_structured_prompt(
+                "Return JSON".to_string(),
+                "Include my AWS cert".to_string(),
+                vec![PromptImageAttachment {
+                    file_name: "aws-cert.jpg".to_string(),
+                    mime_type: "image/jpeg".to_string(),
+                    size_bytes: 3,
+                    base64_data: "/9j/".to_string(),
+                }],
+            )
+            .await
+            .expect("multimodal completion");
+
+        assert!(reply.contains("AWS Solutions Architect"));
+        let sent: serde_json::Value =
+            serde_json::from_str(&captured.lock().unwrap()).expect("valid json body");
+        let parts = sent["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["text"], serde_json::json!("Include my AWS cert"));
+        assert_eq!(
+            parts[1]["inlineData"]["mimeType"],
+            serde_json::json!("image/jpeg")
+        );
+        assert_eq!(parts[1]["inlineData"]["data"], serde_json::json!("/9j/"));
+
+        server.await.expect("server");
     }
 }

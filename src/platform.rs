@@ -106,6 +106,29 @@ pub fn pick_open_file_windows(
     rx
 }
 
+/// Opens a native Windows multi-file Open dialog on a dedicated STA thread,
+/// returning all chosen paths (empty vector if cancelled) with automatic
+/// `GetOpenFileNameW` (`OFN_ALLOWMULTISELECT`) fallback if COM fails.
+#[cfg(target_os = "windows")]
+pub fn pick_open_files_windows(
+    request: OpenFileRequest,
+) -> tokio::sync::oneshot::Receiver<Result<Vec<PathBuf>>> {
+    let owner_hwnd = windows_impl::current_process_owner_hwnd();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawn_res = std::thread::Builder::new()
+        .name("vanguard-open-files-dialog".to_string())
+        .spawn(move || {
+            let outcome = windows_impl::run_open_files_dialog(&request, owner_hwnd);
+            let _ = tx.send(outcome);
+        });
+    if let Err(err) = spawn_res {
+        let (err_tx, err_rx) = tokio::sync::oneshot::channel();
+        let _ = err_tx.send(Err(anyhow!("Could not spawn file dialog thread: {err}")));
+        return err_rx;
+    }
+    rx
+}
+
 /// Opens a native Windows file-save dialog on a dedicated STA thread so it
 /// never deadlocks GPUI's DirectX thread, with automatic `GetSaveFileNameW`
 /// fallback if COM `IFileSaveDialog` fails.
@@ -143,14 +166,15 @@ mod windows_impl {
     };
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-        OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        CommDlgExtendedError, GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT,
+        OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
     };
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
-        FOS_PATHMUSTEXIST, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
-        IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
+        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
+        IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId, SW_SHOWNORMAL,
@@ -425,6 +449,157 @@ mod windows_impl {
         }
     }
 
+    pub fn run_open_files_dialog(
+        request: &OpenFileRequest,
+        owner_raw: isize,
+    ) -> Result<Vec<PathBuf>> {
+        let _com = ComStaGuard::enter();
+        let owner = owner_hwnd(owner_raw);
+
+        match run_com_open_files_dialog(request, owner) {
+            Ok(paths) => Ok(paths),
+            Err(com_err) => {
+                tracing::warn!(
+                    error = %com_err,
+                    "Multi-select IFileOpenDialog failed on Windows; falling back to GetOpenFileNameW"
+                );
+                run_legacy_open_files_dialog(request, owner)
+                    .with_context(|| format!("Native multi-file picker failed (COM: {com_err})"))
+            }
+        }
+    }
+
+    fn run_com_open_files_dialog(
+        request: &OpenFileRequest,
+        owner: Option<HWND>,
+    ) -> Result<Vec<PathBuf>> {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)? };
+
+        let filter_buffers = build_com_filters(&request.filters);
+        let filter_specs: Vec<COMDLG_FILTERSPEC> = filter_buffers
+            .iter()
+            .map(|(name, spec)| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(name.as_ptr()),
+                pszSpec: PCWSTR(spec.as_ptr()),
+            })
+            .collect();
+
+        unsafe {
+            let base_opts = dialog.GetOptions()?;
+            dialog.SetOptions(
+                base_opts
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_FILEMUSTEXIST
+                    | FOS_PATHMUSTEXIST
+                    | FOS_NOCHANGEDIR
+                    | FOS_ALLOWMULTISELECT,
+            )?;
+            if !request.title.trim().is_empty() {
+                dialog.SetTitle(&HSTRING::from(request.title.as_str()))?;
+            }
+            if !filter_specs.is_empty() {
+                dialog.SetFileTypes(&filter_specs)?;
+                dialog.SetFileTypeIndex(1)?;
+            }
+            if let Some(dir) = request.initial_dir.as_deref()
+                && let Some(folder_item) = shell_item_for_dir(dir)
+            {
+                let _ = dialog.SetDefaultFolder(&folder_item);
+            }
+
+            if let Err(err) = dialog.Show(owner) {
+                if is_cancelled(&err) {
+                    return Ok(Vec::new());
+                }
+                return Err(err.into());
+            }
+
+            let results = dialog.GetResults()?;
+            let count = results.GetCount()?;
+            let mut paths = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let item = results.GetItemAt(i)?;
+                let display = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+                paths.push(pwstr_to_path_and_free(display)?);
+            }
+            Ok(paths)
+        }
+    }
+
+    pub(super) fn parse_ofn_multi_select_buffer(buf: &[u16]) -> Vec<PathBuf> {
+        let mut segments: Vec<OsString> = Vec::new();
+        let mut start = 0;
+        while start < buf.len() {
+            let rel_end = buf[start..]
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(buf.len() - start);
+            if rel_end == 0 {
+                break;
+            }
+            segments.push(OsString::from_wide(&buf[start..start + rel_end]));
+            start += rel_end + 1;
+        }
+        match segments.len() {
+            0 => Vec::new(),
+            1 => vec![PathBuf::from(&segments[0])],
+            _ => {
+                let dir = PathBuf::from(&segments[0]);
+                segments[1..].iter().map(|name| dir.join(name)).collect()
+            }
+        }
+    }
+
+    fn run_legacy_open_files_dialog(
+        request: &OpenFileRequest,
+        owner: Option<HWND>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut file_buf = vec![0u16; 65_536];
+        let filter_buf = build_ofn_filter_buffer(&request.filters);
+        let title_buf = encode_wide_null(&request.title);
+        let initial_dir_buf = request
+            .initial_dir
+            .as_deref()
+            .filter(|d| d.exists())
+            .map(encode_path_wide_null);
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner.unwrap_or_default(),
+            lpstrFilter: PCWSTR(filter_buf.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrInitialDir: initial_dir_buf
+                .as_ref()
+                .map_or(PCWSTR::null(), |b| PCWSTR(b.as_ptr())),
+            lpstrTitle: if request.title.trim().is_empty() {
+                PCWSTR::null()
+            } else {
+                PCWSTR(title_buf.as_ptr())
+            },
+            Flags: OFN_EXPLORER
+                | OFN_ALLOWMULTISELECT
+                | OFN_FILEMUSTEXIST
+                | OFN_PATHMUSTEXIST
+                | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+        if ok {
+            Ok(parse_ofn_multi_select_buffer(&file_buf))
+        } else {
+            let err_code = unsafe { CommDlgExtendedError() };
+            if err_code.0 == 0 {
+                Ok(Vec::new())
+            } else {
+                Err(anyhow!("GetOpenFileNameW failed (code 0x{:X})", err_code.0))
+            }
+        }
+    }
+
     pub fn run_save_dialog(request: &SaveFileRequest, owner_raw: isize) -> Result<Option<PathBuf>> {
         let _com = ComStaGuard::enter();
         let owner = owner_hwnd(owner_raw);
@@ -580,5 +755,31 @@ mod tests {
         assert!(open_external_url("javascript:alert(1)").is_err());
         assert!(open_external_url("https://example.com\r\n--bad").is_err());
         assert!(open_external_url("https://").is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn parses_ofn_single_and_multi_select_buffers() {
+        let mut single: Vec<u16> = "C:\\certs\\oscp.png".encode_utf16().collect();
+        single.extend([0, 0]);
+        assert_eq!(
+            windows_impl::parse_ofn_multi_select_buffer(&single),
+            vec![PathBuf::from("C:\\certs\\oscp.png")]
+        );
+
+        let mut multi: Vec<u16> = Vec::new();
+        multi.extend("C:\\certs".encode_utf16());
+        multi.push(0);
+        multi.extend("oscp.png".encode_utf16());
+        multi.push(0);
+        multi.extend("aws.jpg".encode_utf16());
+        multi.extend([0, 0]);
+        assert_eq!(
+            windows_impl::parse_ofn_multi_select_buffer(&multi),
+            vec![
+                PathBuf::from("C:\\certs\\oscp.png"),
+                PathBuf::from("C:\\certs\\aws.jpg"),
+            ]
+        );
     }
 }

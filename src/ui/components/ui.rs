@@ -70,6 +70,11 @@ pub enum IconName {
     List,
     PanelLeftClose,
     PanelLeftOpen,
+    Undo,
+    Redo,
+    ChevronsUpDown,
+    ChevronsDownUp,
+    Image,
 }
 
 impl IconName {
@@ -108,6 +113,11 @@ impl IconName {
             IconName::List => "icons/list.svg",
             IconName::PanelLeftClose => "icons/panel_left_close.svg",
             IconName::PanelLeftOpen => "icons/panel_left_open.svg",
+            IconName::Undo => "icons/undo.svg",
+            IconName::Redo => "icons/redo.svg",
+            IconName::ChevronsUpDown => "icons/chevrons_up_down.svg",
+            IconName::ChevronsDownUp => "icons/chevrons_down_up.svg",
+            IconName::Image => "icons/image.svg",
         }
     }
 }
@@ -331,6 +341,23 @@ where
     E: 'static,
     V: Copy + PartialEq + 'static,
 {
+    render_segmented_switch_with_disabled(options, active_value, size, false, theme, cx, on_select)
+}
+
+/// Renders a unified segmented switch bar with an explicit `disabled` visual and interaction guard.
+pub fn render_segmented_switch_with_disabled<E, V>(
+    options: impl IntoIterator<Item = SegmentedOption<V>>,
+    active_value: V,
+    size: SegmentedSize,
+    disabled: bool,
+    theme: &Theme,
+    cx: &mut Context<E>,
+    on_select: impl Fn(&mut E, V, &mut Window, &mut Context<E>) + 'static,
+) -> Div
+where
+    E: 'static,
+    V: Copy + PartialEq + 'static,
+{
     let (seg_h, seg_px, font_px, outer_pad, gap_px, equal_width, inactive_fg) = match size {
         SegmentedSize::ExtraSmall => (20.0, 7.0, TEXT_XS, 2.0, 2.0, false, theme.muted),
         SegmentedSize::Small => (24.0, 7.0, TEXT_XS, 2.0, 2.0, false, theme.muted),
@@ -345,6 +372,7 @@ where
     div()
         .flex_shrink_0()
         .when(equal_width, |el| el.w_full())
+        .when(disabled, |el| el.opacity(0.55))
         .flex()
         .items_center()
         .gap(px(gap_px))
@@ -357,10 +385,9 @@ where
             let is_active = opt.value == active_value;
             let val = opt.value;
             let cb = Rc::clone(&on_select);
-            div()
+            let mut seg = div()
                 .id(el_id(opt.id))
                 .when(equal_width, |el| el.flex_1())
-                .cursor_pointer()
                 .px(px(seg_px))
                 .h(px(seg_h))
                 .rounded(px(RADIUS_SM))
@@ -379,15 +406,22 @@ where
                     theme.transparent
                 })
                 .text_color(if is_active { theme.text } else { inactive_fg })
-                .when(is_active, |el| el.border_1().border_color(theme.border))
-                .when(!is_active, |el| {
-                    el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
-                })
-                .active(move |s| s.bg(active_press_bg))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cb(this, val, window, cx);
-                }))
-                .child(opt.label)
+                .when(is_active, |el| el.border_1().border_color(theme.border));
+
+            if disabled {
+                seg = seg.cursor_not_allowed();
+            } else {
+                seg = seg
+                    .cursor_pointer()
+                    .when(!is_active, |el| {
+                        el.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    })
+                    .active(move |s| s.bg(active_press_bg))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cb(this, val, window, cx);
+                    }));
+            }
+            seg.child(opt.label)
         }))
 }
 

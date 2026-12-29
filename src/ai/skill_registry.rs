@@ -134,6 +134,13 @@ impl SkillRegistry for FileSkillRegistry {
         self.skills.read().map(|s| s.clone()).unwrap_or_default()
     }
 
+    fn enabled_count(&self) -> usize {
+        self.skills
+            .read()
+            .map(|s| s.iter().filter(|m| m.enabled).count())
+            .unwrap_or(0)
+    }
+
     fn get(&self, id: &str) -> Option<SkillManifest> {
         self.skills
             .read()

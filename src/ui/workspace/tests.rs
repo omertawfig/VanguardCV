@@ -461,4 +461,120 @@ mod drag_reorder_tests {
             ]
         );
     }
+
+    #[::core::prelude::v1::test]
+    fn drag_crossed_threshold_handles_vertical_horizontal_ltr_and_horizontal_rtl() {
+        let bounds = Bounds::new(point(px(100.0), px(200.0)), size(px(100.0), px(50.0)));
+
+        // Vertical: height=50 -> threshold = 50 * 0.40 = 20px (top+20=220, bottom-20=230)
+        assert!(!drag_crossed_threshold(
+            0,
+            1,
+            point(px(150.0), px(215.0)),
+            bounds,
+            DragAxis::Vertical
+        ));
+        assert!(drag_crossed_threshold(
+            0,
+            1,
+            point(px(150.0), px(222.0)),
+            bounds,
+            DragAxis::Vertical
+        ));
+        assert!(!drag_crossed_threshold(
+            1,
+            0,
+            point(px(150.0), px(235.0)),
+            bounds,
+            DragAxis::Vertical
+        ));
+        assert!(drag_crossed_threshold(
+            1,
+            0,
+            point(px(150.0), px(228.0)),
+            bounds,
+            DragAxis::Vertical
+        ));
+
+        // Horizontal LTR: width=100 -> threshold = 100 * 0.35 = 35px (left+35=135, right-35=165)
+        assert!(!drag_crossed_threshold(
+            0,
+            1,
+            point(px(130.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: false }
+        ));
+        assert!(drag_crossed_threshold(
+            0,
+            1,
+            point(px(136.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: false }
+        ));
+        assert!(!drag_crossed_threshold(
+            1,
+            0,
+            point(px(170.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: false }
+        ));
+        assert!(drag_crossed_threshold(
+            1,
+            0,
+            point(px(164.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: false }
+        ));
+
+        // Horizontal RTL: higher index is to the LEFT, so moving forward (0 -> 1) crosses from right->left
+        assert!(!drag_crossed_threshold(
+            0,
+            1,
+            point(px(170.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: true }
+        ));
+        assert!(drag_crossed_threshold(
+            0,
+            1,
+            point(px(164.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: true }
+        ));
+        // Moving backward (1 -> 0) in RTL moves rightward (left->right)
+        assert!(!drag_crossed_threshold(
+            1,
+            0,
+            point(px(130.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: true }
+        ));
+        assert!(drag_crossed_threshold(
+            1,
+            0,
+            point(px(136.0), px(225.0)),
+            bounds,
+            DragAxis::Horizontal { is_rtl: true }
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn open_documents_close_selects_adjacent_remaining_or_none() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        let mut open = vec![a, b, c];
+
+        // Closing middle document selects right neighbor `c`
+        assert_eq!(next_open_doc_after_close(&mut open, b), Some(c));
+        assert_eq!(open, vec![a, c]);
+
+        // Closing last document selects previous neighbor `a`
+        assert_eq!(next_open_doc_after_close(&mut open, c), Some(a));
+        assert_eq!(open, vec![a]);
+
+        // Closing final remaining document leaves empty list and returns None
+        assert_eq!(next_open_doc_after_close(&mut open, a), None);
+        assert!(open.is_empty());
+    }
 }

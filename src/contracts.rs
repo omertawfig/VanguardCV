@@ -1182,6 +1182,10 @@ pub struct SkillPromptInjection {
 
 pub trait SkillRegistry: Send + Sync {
     fn list(&self) -> Vec<SkillManifest>;
+    /// Number of currently enabled skills without requiring callers to clone every manifest.
+    fn enabled_count(&self) -> usize {
+        self.list().iter().filter(|s| s.enabled).count()
+    }
     fn get(&self, id: &str) -> Option<SkillManifest>;
     /// Re-reads the skills directory; the watcher calls this on change.
     fn reload(&self) -> Result<Vec<SkillManifest>>;
@@ -1547,6 +1551,20 @@ pub enum AiEvent {
 
 pub type AiEventSink = UnboundedSender<AiEvent>;
 
+/// Image attachment encoded for multimodal AI prompt completion
+/// (e.g., certificates, diplomas, or screenshots attached when crafting a CV).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptImageAttachment {
+    /// Original file name for display and prompt context (never full local path).
+    pub file_name: String,
+    /// Validated MIME type (`image/png`, `image/jpeg`, `image/webp`).
+    pub mime_type: String,
+    /// Raw file size in bytes (for UI display and payload limits).
+    pub size_bytes: usize,
+    /// Standard base64-encoded image bytes.
+    pub base64_data: String,
+}
+
 /// Multi-provider streaming AI orchestrator contract (Official OpenAI Sign in
 /// with ChatGPT + Official Google Gemini API).
 #[async_trait]
@@ -1587,6 +1605,24 @@ pub trait AiOrchestrator: Send + Sync {
         _user_prompt: String,
     ) -> Result<String> {
         anyhow::bail!("Structured prompt completion is not supported by this orchestrator")
+    }
+
+    /// Runs a lightweight, non-CV-mutating structured completion with optional
+    /// image attachments (e.g., crafting a new CV from notes and certificate photos).
+    async fn complete_multimodal_structured_prompt(
+        &self,
+        system_prompt: String,
+        user_prompt: String,
+        images: Vec<PromptImageAttachment>,
+    ) -> Result<String> {
+        if images.is_empty() {
+            return self
+                .complete_structured_prompt(system_prompt, user_prompt)
+                .await;
+        }
+        anyhow::bail!(
+            "Multimodal prompt completion with image attachments is not supported by this orchestrator"
+        )
     }
 
     /// Fetches available models for the currently active provider.

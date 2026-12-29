@@ -113,7 +113,7 @@ pub(super) fn render_payload_modal(
                             theme,
                             cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
-                                    payload_json.clone(),
+                                    payload_json.to_string(),
                                 ));
                                 this.notify("Anonymized payload copied to clipboard.");
                                 cx.notify();

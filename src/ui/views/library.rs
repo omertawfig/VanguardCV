@@ -2,13 +2,14 @@ use chrono::{DateTime, Utc};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::contracts::CvDocument;
+use crate::contracts::{CvDocument, DocumentId};
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, el_id, render_brand_logo_badge, render_button,
+    BadgeShape, ButtonVariant, IconName, el_id, render_brand_logo_badge, render_button,
     render_decorated_input_box, render_empty_state, render_icon, render_icon_button,
+    render_pill_badge, tooltip_view,
 };
 use crate::ui::theme::Theme;
-use crate::ui::workspace::{LibraryFilter, LibrarySort, WorkspaceView, WorkspaceViewPage};
+use crate::ui::workspace::{LibraryFilter, LibrarySort, WorkspaceView};
 
 pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = &workspace.theme;
@@ -316,7 +317,62 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted)
-                        .child(div().w(px(28.0)).flex_shrink_0())
+                        .child({
+                            let show_expand_all = workspace.library_filter == LibraryFilter::All
+                                && !visible_masters.is_empty();
+                            let visible_master_ids: Vec<DocumentId> =
+                                visible_masters.iter().map(|m| m.id).collect();
+                            let any_expanded = visible_master_ids
+                                .iter()
+                                .any(|id| !workspace.collapsed_masters.contains(id));
+                            let hover_bg = theme.hover;
+                            let active_bg = theme.surface_elevated;
+                            div()
+                                .w(px(28.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .when(show_expand_all, |el| {
+                                    let tip = if any_expanded {
+                                        "Collapse all"
+                                    } else {
+                                        "Expand all"
+                                    };
+                                    el.child(
+                                        div()
+                                            .id("library-toggle-all-btn")
+                                            .cursor_pointer()
+                                            .size(px(24.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(4.0))
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .active(move |s| s.bg(active_bg))
+                                            .tooltip(move |_window, cx| tooltip_view(tip, cx))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_masters_collapsed(
+                                                    &visible_master_ids,
+                                                    any_expanded,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(render_icon(
+                                                if any_expanded {
+                                                    IconName::ChevronsDownUp
+                                                } else {
+                                                    IconName::ChevronsUpDown
+                                                },
+                                                13.0,
+                                                if any_expanded {
+                                                    theme.text
+                                                } else {
+                                                    theme.muted
+                                                },
+                                            )),
+                                    )
+                                })
+                        })
                         .child(div().flex_1().min_w_0().child("Name"))
                         .when(show_type_col, |r| r.child(div().w(px(150.0)).flex_shrink_0().child("Type & ATS")))
                         .when(show_date_col, |r| r.child(div().w(px(110.0)).flex_shrink_0().child("Last edited")))
@@ -341,6 +397,7 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                         doc,
                                         true,
                                         Some(doc.id) == workspace.active_doc_id,
+                                        workspace.is_document_open(doc.id),
                                         workspace.default_cv_id == Some(doc.id),
                                         pending,
                                         show_type_col,
@@ -362,7 +419,7 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                     let root_variations: Vec<&CvDocument> = variations
                                         .iter()
                                         .filter(|v| v.parent_id == Some(root.id))
-                                        .cloned()
+                                        .copied()
                                         .collect();
                                     let total_root_variations = root_variations.len();
 
@@ -416,9 +473,46 @@ pub fn render_library_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                             div()
                                                 .text_size(px(13.0))
                                                 .text_color(theme.secondary)
-                                                .max_w(px(440.0))
+                                                .max_w(px(460.0))
                                                 .text_center()
-                                                .child("Click \"New master CV\" to start fresh, or \"Import DOCX / PDF\" to import an existing CV with guided verification."),
+                                                .child("Start from a template, craft a master CV from notes and certificate photos with AI, or import an existing DOCX or PDF."),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .justify_center()
+                                                .gap(px(8.0))
+                                                .pt(px(4.0))
+                                                .child(render_button(
+                                                    "empty-new-master-btn",
+                                                    "New master CV",
+                                                    Some(IconName::Plus),
+                                                    ButtonVariant::Primary,
+                                                    false,
+                                                    theme,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.open_new_master_dialog(cx);
+                                                        cx.notify();
+                                                    }),
+                                                ))
+                                                .child(render_button(
+                                                    "empty-import-master-btn",
+                                                    if workspace.import_loading {
+                                                        "Reading CV…"
+                                                    } else {
+                                                        "Import DOCX / PDF"
+                                                    },
+                                                    Some(IconName::Download),
+                                                    ButtonVariant::Secondary,
+                                                    workspace.import_loading,
+                                                    theme,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.open_import_cv_picker(cx);
+                                                        cx.notify();
+                                                    }),
+                                                )),
                                         ),
                                 )
                             } else {
@@ -491,7 +585,6 @@ fn render_filter_pill(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_master_card(
     workspace: &WorkspaceView,
     root: &CvDocument,
@@ -511,6 +604,7 @@ fn render_master_card(
     let root_id_for_del = root.id;
     let root_id_for_default = root.id;
     let is_default = workspace.default_cv_id == Some(root.id);
+    let is_open = workspace.is_document_open(root.id);
     let show_date_col = !workspace.is_compact();
     let show_type_col = !workspace.is_narrow();
     let is_narrow = workspace.is_narrow();
@@ -538,13 +632,23 @@ fn render_master_card(
                     .flex()
                     .items_center()
                     .when(show_variations, |el| {
+                        let disc_tip = if is_collapsed {
+                            "Expand variations"
+                        } else {
+                            "Collapse variations"
+                        };
                         el.child(
                             div()
                                 .id(el_id(format!("disc-{}", root_id)))
                                 .cursor_pointer()
-                                .p(px(4.0))
+                                .size(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded(px(4.0))
                                 .hover(|s| s.bg(theme.hover))
+                                .active(|s| s.bg(theme.surface_elevated))
+                                .tooltip(move |_window, cx| tooltip_view(disc_tip, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_master_collapse(root_id_for_toggle);
                                     cx.notify();
@@ -580,7 +684,7 @@ fn render_master_card(
                     .overflow_hidden()
                     .hover(|s| s.opacity(0.86))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_document(root_id_for_open, WorkspaceViewPage::Editor, cx);
+                        this.open_or_focus_document(root_id_for_open, cx);
                         cx.notify();
                     }))
                     .child(div().flex_shrink_0().child(render_icon(IconName::File, 18.0, theme.accent_icon)))
@@ -605,21 +709,26 @@ fn render_master_card(
                                             .text_color(theme.text)
                                             .whitespace_nowrap()
                                             .overflow_hidden()
+                                            .text_ellipsis()
                                             .child(root.title.clone()),
                                     )
+                                    .when(is_open, |el| {
+                                        el.child(render_pill_badge(
+                                            "Open",
+                                            BadgeShape::Tag,
+                                            theme.input,
+                                            theme.secondary,
+                                            theme.border_soft,
+                                        ))
+                                    })
                                     .when(is_default, |el| {
-                                        el.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(6.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
-                                                .bg(theme.add_bg)
-                                                .text_color(theme.add_text)
-                                                .text_size(px(11.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .child("Default"),
-                                        )
+                                        el.child(render_pill_badge(
+                                            "Default",
+                                            BadgeShape::Tag,
+                                            theme.add_bg,
+                                            theme.add_text,
+                                            theme.add_bg,
+                                        ))
                                     }),
                             )
                             .child(
@@ -733,7 +842,7 @@ fn render_master_card(
                         false,
                         theme,
                         cx.listener(move |this, _, _, cx| {
-                            this.open_document(root_id, WorkspaceViewPage::Editor, cx);
+                            this.open_or_focus_document(root_id, cx);
                             cx.notify();
                         }),
                     ))
@@ -770,6 +879,7 @@ fn render_master_card(
                 child,
                 false,
                 Some(child.id) == active_doc_id,
+                workspace.is_document_open(child.id),
                 workspace.default_cv_id == Some(child.id),
                 pending,
                 show_type_col,
@@ -798,11 +908,11 @@ fn render_master_card(
     card
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_variation_row(
     doc: &CvDocument,
     is_detached: bool,
     is_current: bool,
+    is_open: bool,
     is_default: bool,
     pending_proposals: usize,
     show_type_col: bool,
@@ -855,7 +965,7 @@ fn render_variation_row(
                 .justify_center()
                 .hover(|s| s.bg(theme.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_document(doc_id_open, WorkspaceViewPage::Editor, cx);
+                    this.open_or_focus_document(doc_id_open, cx);
                     cx.notify();
                 }))
                 .child(render_icon(IconName::Branch, 14.0, theme.accent_icon)),
@@ -871,52 +981,52 @@ fn render_variation_row(
                 .flex()
                 .flex_col()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_document(doc_id_open, WorkspaceViewPage::Editor, cx);
+                    this.open_or_focus_document(doc_id_open, cx);
                     cx.notify();
                 }))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
+                        .overflow_hidden()
                         .child(
                             div()
-                                .flex_1()
                                 .min_w_0()
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
+                                .text_ellipsis()
                                 .child(doc.title.clone()),
                         )
+                        .when(is_open, |el| {
+                            el.child(render_pill_badge(
+                                "Open",
+                                BadgeShape::Tag,
+                                theme.input,
+                                theme.secondary,
+                                theme.border_soft,
+                            ))
+                        })
                         .when(is_default, |el| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.add_bg)
-                                    .text_color(theme.add_text)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Default"),
-                            )
+                            el.child(render_pill_badge(
+                                "Default",
+                                BadgeShape::Tag,
+                                theme.add_bg,
+                                theme.add_text,
+                                theme.add_bg,
+                            ))
                         })
                         .when(pending_proposals > 0, |el| {
-                            el.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(theme.accent_soft)
-                                    .text_color(theme.accent_text)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(format!("{pending_proposals} pending")),
-                            )
+                            el.child(render_pill_badge(
+                                format!("{pending_proposals} pending"),
+                                BadgeShape::Tag,
+                                theme.accent_soft,
+                                theme.accent_text,
+                                theme.accent_border,
+                            ))
                         }),
                 )
                 .child(
@@ -925,6 +1035,7 @@ fn render_variation_row(
                         .text_color(theme.secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
+                        .text_ellipsis()
                         .child(if is_detached {
                             format!("{subtitle} · Variation")
                         } else {
@@ -1036,7 +1147,7 @@ fn render_variation_row(
                     false,
                     theme,
                     cx.listener(move |this, _, _, cx| {
-                        this.open_document(doc_id, WorkspaceViewPage::Editor, cx);
+                        this.open_or_focus_document(doc_id, cx);
                         cx.notify();
                     }),
                 ))

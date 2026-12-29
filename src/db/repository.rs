@@ -2029,7 +2029,7 @@ mod tests {
         let body = SanitizedCvBody::starter_for_language(CvLanguage::Arabic);
 
         let root = repo
-            .create_root("السيرة الذاتية الرئيسية", pii.clone(), body)
+            .create_root("السيرة الذاتية الرئيسية", pii, body)
             .expect("create Arabic root");
         let loaded_root = repo.load(root.id).expect("load Arabic root");
         assert_eq!(loaded_root.body.language, CvLanguage::Arabic);

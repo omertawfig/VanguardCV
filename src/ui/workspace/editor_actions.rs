@@ -1,5 +1,40 @@
 use super::*;
 
+pub fn drag_crossed_threshold(
+    from_idx: usize,
+    to_idx: usize,
+    mouse_pos: Point<Pixels>,
+    target_bounds: Bounds<Pixels>,
+    axis: DragAxis,
+) -> bool {
+    match axis {
+        DragAxis::Vertical => {
+            let target_h = f32::from(target_bounds.size.height);
+            // Directional hysteresis + clamped threshold prevents oscillation across unequal row heights.
+            let threshold = px((target_h * 0.40).clamp(12.0, 44.0));
+            if from_idx < to_idx {
+                mouse_pos.y >= target_bounds.top() + threshold
+            } else {
+                mouse_pos.y <= target_bounds.bottom() - threshold
+            }
+        }
+        DragAxis::Horizontal { is_rtl } => {
+            let target_w = f32::from(target_bounds.size.width);
+            let threshold = px((target_w * 0.35).clamp(8.0, 36.0));
+            let moving_right = if is_rtl {
+                from_idx > to_idx
+            } else {
+                from_idx < to_idx
+            };
+            if moving_right {
+                mouse_pos.x >= target_bounds.left() + threshold
+            } else {
+                mouse_pos.x <= target_bounds.right() - threshold
+            }
+        }
+    }
+}
+
 impl WorkspaceView {
     // -----------------------------------------------------------------------
     // Editor CRUD: Rename CV, Sections, Summary, Entries, Bullets, Categories
@@ -1095,11 +1130,13 @@ impl WorkspaceView {
     }
 
     pub fn begin_editor_drag(&mut self, kind: EditorDragKind) {
+        self.end_preview_pan();
         self.active_drag_item = Some(kind);
         self.drag_did_reorder = false;
-        self.active_drag_height = None;
+        self.active_drag_extent = None;
         self.last_drag_swap_at = None;
-        self.drag_slides.retain(|_, s| s.started_at.elapsed() < Duration::from_millis(240));
+        self.drag_slides
+            .retain(|_, s| s.started_at.elapsed() < Duration::from_millis(240));
     }
 
     pub fn handle_editor_drag_move(
@@ -1110,9 +1147,32 @@ impl WorkspaceView {
         target_bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.handle_editor_drag_move_with_axis(
+            dragged,
+            target,
+            mouse_pos,
+            target_bounds,
+            DragAxis::Vertical,
+            cx,
+        );
+    }
+
+    pub fn handle_editor_drag_move_with_axis(
+        &mut self,
+        dragged: &EditorDragKind,
+        target: &EditorDragKind,
+        mouse_pos: Point<Pixels>,
+        target_bounds: Bounds<Pixels>,
+        axis: DragAxis,
+        cx: &mut Context<Self>,
+    ) {
+        let target_span = match axis {
+            DragAxis::Vertical => f32::from(target_bounds.size.height),
+            DragAxis::Horizontal { .. } => f32::from(target_bounds.size.width),
+        };
         if dragged == target {
-            if target_bounds.size.height > px(0.0) {
-                self.active_drag_height = Some(f32::from(target_bounds.size.height));
+            if target_span > 0.0 {
+                self.active_drag_extent = Some(target_span);
             }
             return;
         }
@@ -1134,52 +1194,68 @@ impl WorkspaceView {
         let Some((from_idx, to_idx)) = drag_item_index_pair_in_doc(doc, dragged, target) else {
             return;
         };
-        let target_h = f32::from(target_bounds.size.height);
-        // Directional hysteresis + clamped threshold prevents oscillation across unequal row heights.
-        let threshold = px((target_h * 0.40).clamp(12.0, 44.0));
-        let crossed = if from_idx < to_idx {
-            mouse_pos.y >= target_bounds.top() + threshold
-        } else {
-            mouse_pos.y <= target_bounds.bottom() - threshold
-        };
-        if !crossed {
+        if !drag_crossed_threshold(from_idx, to_idx, mouse_pos, target_bounds, axis) {
             return;
         }
 
         let displaced_info = displaced_item_ids_in_doc(doc, dragged, target);
         if reorder_item_in_doc(doc, dragged, target) {
-            if let Some((dragged_id, displaced_ids, moved_down)) = displaced_info {
+            self.interactive_pages_cache.borrow_mut().take();
+            if let Some((dragged_id, displaced_ids, moved_forward)) = displaced_info {
                 let gap = drag_kind_gap_px(dragged);
-                let dragged_h = self.active_drag_height.unwrap_or(target_h);
-                let sibling_step = (dragged_h + gap).clamp(26.0, 160.0);
+                let dragged_span = self.active_drag_extent.unwrap_or(target_span);
+                let (min_step, max_sib, max_self) = match axis {
+                    DragAxis::Vertical => (26.0, 160.0, 180.0),
+                    DragAxis::Horizontal { .. } => (20.0, 140.0, 160.0),
+                };
+                let sibling_step = (dragged_span + gap).clamp(min_step, max_sib);
                 let count = displaced_ids.len().max(1) as f32;
-                let self_step = ((target_h + gap) * count).clamp(26.0, 180.0);
+                let self_step = ((target_span + gap) * count).clamp(min_step, max_self);
 
                 self.drag_slides
                     .retain(|_, s| now.duration_since(s.started_at) < Duration::from_millis(240));
                 self.drag_slide_seq = self.drag_slide_seq.wrapping_add(1);
                 let seq = self.drag_slide_seq;
 
-                let sibling_offset = if moved_down {
-                    sibling_step
-                } else {
-                    -sibling_step
+                let (sib_dx, sib_dy, self_dx, self_dy) = match axis {
+                    DragAxis::Vertical => {
+                        let sib = if moved_forward {
+                            sibling_step
+                        } else {
+                            -sibling_step
+                        };
+                        let me = if moved_forward { -self_step } else { self_step };
+                        (0.0, sib, 0.0, me)
+                    }
+                    DragAxis::Horizontal { is_rtl } => {
+                        let dir = if is_rtl { -1.0 } else { 1.0 };
+                        let sib = dir
+                            * if moved_forward {
+                                sibling_step
+                            } else {
+                                -sibling_step
+                            };
+                        let me = dir * if moved_forward { -self_step } else { self_step };
+                        (sib, 0.0, me, 0.0)
+                    }
                 };
+
                 for sib_id in displaced_ids {
                     self.drag_slides.insert(
                         sib_id,
                         DragSlideEntry {
-                            initial_offset_y: sibling_offset,
+                            initial_offset_x: sib_dx,
+                            initial_offset_y: sib_dy,
                             seq,
                             started_at: now,
                         },
                     );
                 }
-                let self_offset = if moved_down { -self_step } else { self_step };
                 self.drag_slides.insert(
                     dragged_id,
                     DragSlideEntry {
-                        initial_offset_y: self_offset,
+                        initial_offset_x: self_dx,
+                        initial_offset_y: self_dy,
                         seq,
                         started_at: now,
                     },
@@ -1197,9 +1273,10 @@ impl WorkspaceView {
         let did_reorder = self.drag_did_reorder;
         self.active_drag_item = None;
         self.drag_did_reorder = false;
-        self.active_drag_height = None;
+        self.active_drag_extent = None;
         self.last_drag_swap_at = None;
         if did_reorder {
+            self.interactive_pages_cache.borrow_mut().take();
             self.persist_active_doc(cx);
         }
         cx.notify();
@@ -1270,6 +1347,16 @@ impl WorkspaceView {
             self.collapsed_masters.remove(&root_id);
         } else {
             self.collapsed_masters.insert(root_id);
+        }
+    }
+
+    pub fn set_masters_collapsed(&mut self, root_ids: &[DocumentId], collapsed: bool) {
+        if collapsed {
+            self.collapsed_masters.extend(root_ids.iter().copied());
+        } else {
+            for id in root_ids {
+                self.collapsed_masters.remove(id);
+            }
         }
     }
 

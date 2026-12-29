@@ -705,9 +705,16 @@ impl WorkspaceView {
         {
             Ok(child) => {
                 let child_id = child.id;
+                let is_rtl = child.body.language.is_rtl();
                 self.documents.push(child);
                 self.active_doc_id = Some(child_id);
-                self.current_view = WorkspaceViewPage::Editor;
+                self.sync_editor_input_rtl(is_rtl, cx);
+                if self.preferred_edit_mode != PreferredEditMode::Both {
+                    self.preview_mode = self.preferred_edit_mode.default_preview_mode();
+                }
+                let target_view = self.primary_cv_view();
+                self.current_view = target_view;
+                self.mark_document_open(child_id, target_view);
                 self.active_dialog = None;
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
@@ -763,6 +770,9 @@ impl WorkspaceView {
         // Clear all in-memory workspace state.
         self.documents.clear();
         self.active_doc_id = None;
+        self.open_doc_ids.clear();
+        self.open_doc_views.clear();
+        self.doc_history.clear();
         self.default_cv_id = None;
         self.proposals.clear();
         self.ats_scores.clear();
@@ -825,9 +835,17 @@ impl WorkspaceView {
         self.update_install_launched = false;
         self.import_draft = None;
         self.import_loading = false;
+        self.new_master_mode = NewMasterMode::Template;
+        self.reset_master_craft_state();
+        self.master_prompt_input.update(cx, |i, cx| {
+            i.set_value("");
+            cx.notify();
+        });
 
-        // Reset theme & search inputs.
+        // Reset theme, edit mode & search inputs.
         self.library_query.clear();
+        self.preferred_edit_mode = PreferredEditMode::default();
+        self.preview_mode = PreviewMode::Interactive;
         self.set_theme_mode(ThemeMode::Dark);
         self.gemini_api_key_input.update(cx, |i, cx| {
             i.set_value("");

@@ -8,7 +8,9 @@ use crate::ui::components::ui::{
 };
 use crate::ui::theme::Theme;
 use crate::ui::views::editor::{render_drag_handle, wrap_drag_slot};
-use crate::ui::workspace::{EditorDragKind, EditorDragPayload, WorkspaceView, WorkspaceViewPage};
+use crate::ui::workspace::{
+    EditorDragKind, EditorDragPayload, PreferredEditMode, WorkspaceView, WorkspaceViewPage,
+};
 
 pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = &workspace.theme;
@@ -17,7 +19,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
         return render_privacy_no_document_state(workspace, pad_x, theme, cx);
     };
     let header = &doc.pii_header;
-    let (_, redaction_count) = workspace.build_payload_preview();
+    let redaction_count = workspace.payload_redaction_count();
     let stack_columns = workspace.content_width() < 860.0;
 
     div()
@@ -95,13 +97,18 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                         .gap(px(8.0))
                         .child(render_button(
                             "privacy-back-to-editor-btn",
-                            "Back to editor",
+                            if workspace.preferred_edit_mode == PreferredEditMode::PdfEditorOnly {
+                                "Back to PDF editor"
+                            } else {
+                                "Back to editor"
+                            },
                             Some(IconName::ArrowLeft),
                             ButtonVariant::Secondary,
                             false,
                             theme,
                             cx.listener(|this, _, _, cx| {
-                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                let target = this.primary_cv_view();
+                                this.navigate_to(target, cx);
                                 cx.notify();
                             }),
                         )),

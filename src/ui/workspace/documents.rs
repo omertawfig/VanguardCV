@@ -1,13 +1,48 @@
 use super::*;
 
+/// Removes `closing_id` from `open_ids` and returns the adjacent document that
+/// should become active next (if any open documents remain).
+pub fn next_open_doc_after_close(
+    open_ids: &mut Vec<DocumentId>,
+    closing_id: DocumentId,
+) -> Option<DocumentId> {
+    let removed_pos = open_ids.iter().position(|doc_id| *doc_id == closing_id);
+    open_ids.retain(|doc_id| *doc_id != closing_id);
+    if open_ids.is_empty() {
+        None
+    } else {
+        let idx = removed_pos
+            .unwrap_or(open_ids.len())
+            .min(open_ids.len() - 1);
+        Some(open_ids[idx])
+    }
+}
+
 impl WorkspaceView {
     // -----------------------------------------------------------------------
     // Persistence & Live Preview Helpers
     // -----------------------------------------------------------------------
 
-    /// Marks the active document dirty, schedules a debounced SQLite flush, and
-    /// schedules a debounced Typst PDF preview refresh.
+    /// Marks the active document dirty, records a discrete undo checkpoint,
+    /// schedules a debounced SQLite flush, and schedules a Typst PDF preview refresh.
     pub fn persist_active_doc(&mut self, cx: &mut Context<Self>) {
+        self.persist_active_doc_with_history(HistoryCommit::Discrete, cx);
+    }
+
+    pub fn persist_active_doc_with_history(
+        &mut self,
+        commit: HistoryCommit,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(active_id) = self.active_doc_id
+            && let Some(doc) = self.documents.iter().find(|d| d.id == active_id)
+        {
+            self.doc_history.record_commit(doc, commit);
+        }
+        self.persist_active_doc_without_history(cx);
+    }
+
+    fn persist_active_doc_without_history(&mut self, cx: &mut Context<Self>) {
         let Some(active_id) = self.active_doc_id else {
             return;
         };
@@ -49,6 +84,57 @@ impl WorkspaceView {
         .detach();
     }
 
+    pub fn can_undo_active(&self) -> bool {
+        self.active_doc_id
+            .is_some_and(|id| self.doc_history.can_undo(id))
+    }
+
+    pub fn can_redo_active(&self) -> bool {
+        self.active_doc_id
+            .is_some_and(|id| self.doc_history.can_redo(id))
+    }
+
+    pub fn undo_active_doc(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_history_step(false, cx)
+    }
+
+    pub fn redo_active_doc(&mut self, cx: &mut Context<Self>) -> bool {
+        self.apply_history_step(true, cx)
+    }
+
+    fn apply_history_step(&mut self, redo: bool, cx: &mut Context<Self>) -> bool {
+        let Some(active_id) = self.active_doc_id else {
+            return false;
+        };
+        self.active_preview_edit = None;
+        let mut restored_rtl = None;
+        let applied = if let Some(doc) = self.documents.iter_mut().find(|d| d.id == active_id) {
+            let ok = if redo {
+                self.doc_history.redo(doc)
+            } else {
+                self.doc_history.undo(doc)
+            };
+            if ok {
+                restored_rtl = Some(doc.body.language.is_rtl());
+            }
+            ok
+        } else {
+            false
+        };
+        if !applied {
+            return false;
+        }
+        if let Some(is_rtl) = restored_rtl {
+            self.sync_editor_input_rtl(is_rtl, cx);
+        }
+        self.interactive_pages_cache.borrow_mut().take();
+        self.prune_orphaned_proposals_for_active();
+        self.persist_active_doc_without_history(cx);
+        self.trigger_pdf_preview_render(cx);
+        cx.notify();
+        true
+    }
+
     /// Synchronously flushes any pending debounced edits to SQLite right now.
     pub fn flush_pending_now(&mut self) {
         if let Err(err) = self.debounced_saver.flush() {
@@ -61,8 +147,12 @@ impl WorkspaceView {
     pub fn reload_documents_from_db(&mut self, cx: &mut Context<Self>) {
         self.active_preview_edit = None;
         self.documents = load_all_documents(&self.services);
+        let existing_ids: HashSet<DocumentId> = self.documents.iter().map(|d| d.id).collect();
+        self.open_doc_ids.retain(|id| existing_ids.contains(id));
+        self.open_doc_views.retain(|id, _| existing_ids.contains(id));
+        self.doc_history.retain_ids(&existing_ids);
         if let Some(active_id) = self.active_doc_id
-            && !self.documents.iter().any(|d| d.id == active_id)
+            && !existing_ids.contains(&active_id)
         {
             self.active_doc_id = None;
             self.clear_rendered_preview();
@@ -100,8 +190,121 @@ impl WorkspaceView {
         self.documents.iter().find(|d| d.id == id)
     }
 
-    pub fn active_proposals(&self) -> Vec<UiProposal> {
-        self.active_proposals_slice().to_vec()
+    /// Currently open CV documents in session tab order (excluding any deleted IDs).
+    pub fn open_documents(&self) -> Vec<&CvDocument> {
+        self.open_doc_ids
+            .iter()
+            .filter_map(|id| self.find_document(*id))
+            .collect()
+    }
+
+    pub fn is_document_open(&self, id: DocumentId) -> bool {
+        self.open_doc_ids.contains(&id)
+    }
+
+    pub fn mark_document_open(&mut self, id: DocumentId, view: WorkspaceViewPage) {
+        if !self.open_doc_ids.contains(&id) {
+            self.open_doc_ids.push(id);
+        }
+        if matches!(
+            view,
+            WorkspaceViewPage::Editor | WorkspaceViewPage::Preview | WorkspaceViewPage::Privacy
+        ) {
+            self.open_doc_views.insert(id, view);
+        }
+        if let Some(doc) = self.documents.iter().find(|d| d.id == id) {
+            self.doc_history.ensure_baseline(doc);
+        }
+    }
+
+    pub fn resolved_view_for_open_doc(&self, id: DocumentId) -> WorkspaceViewPage {
+        let saved = self
+            .open_doc_views
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| self.primary_cv_view());
+        if saved == WorkspaceViewPage::Editor && !self.preferred_edit_mode.allows_standard_editor()
+        {
+            WorkspaceViewPage::Preview
+        } else {
+            saved
+        }
+    }
+
+    /// Opens `id` in the user's primary CV view, or returns straight to its
+    /// remembered page when the document is already open in the current session.
+    pub fn open_or_focus_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.is_document_open(id) {
+            self.switch_to_open_document(id, cx);
+        } else {
+            let target = self.primary_cv_view();
+            self.open_document(id, target, cx);
+        }
+    }
+    pub fn switch_to_open_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.find_document(id).is_none() {
+            self.open_doc_ids.retain(|doc_id| *doc_id != id);
+            self.open_doc_views.remove(&id);
+            return;
+        }
+        let target_view = self.resolved_view_for_open_doc(id);
+        if self.active_doc_id == Some(id) {
+            self.navigate_to(target_view, cx);
+        } else {
+            self.open_document(id, target_view, cx);
+        }
+    }
+
+    /// Closes an open CV document, removing it from the sidebar open list and switching
+    /// to an adjacent remaining open document (or CV library when none remain).
+    pub fn close_open_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        let closing_active = self.active_doc_id == Some(id);
+        if closing_active {
+            self.commit_preview_inline_edit(cx);
+            self.flush_pending_now();
+        }
+
+        let next_open_id = next_open_doc_after_close(&mut self.open_doc_ids, id);
+        self.open_doc_views.remove(&id);
+        self.doc_history.remove(id);
+
+        if !closing_active {
+            return;
+        }
+
+        self.editing_proposal_id = None;
+
+        let on_cv_view = matches!(
+            self.current_view,
+            WorkspaceViewPage::Editor | WorkspaceViewPage::Preview | WorkspaceViewPage::Privacy
+        );
+
+        if let Some(next_id) = next_open_id {
+            self.active_doc_id = Some(next_id);
+            self.sync_editor_input_rtl(self.active_doc_is_rtl(), cx);
+            self.refresh_snapshots();
+            if on_cv_view {
+                let target_view = self.resolved_view_for_open_doc(next_id);
+                if self.preferred_edit_mode != PreferredEditMode::Both {
+                    self.preview_mode = self.preferred_edit_mode.default_preview_mode();
+                }
+                self.current_view = target_view;
+            }
+            self.trigger_pdf_preview_render(cx);
+        } else {
+            self.active_doc_id = None;
+            self.clear_rendered_preview();
+            self.snapshots.clear();
+            if on_cv_view {
+                self.current_view = WorkspaceViewPage::Library;
+            }
+        }
+    }
+
+    pub fn close_active_document(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_doc_id {
+            self.close_open_document(id, cx);
+        }
     }
 
     pub fn active_proposals_slice(&self) -> &[UiProposal] {
@@ -150,17 +353,20 @@ impl WorkspaceView {
         self.models_list_scroll.set_offset(point(px(0.0), px(0.0)));
     }
 
-    pub fn find_proposal_for_item(&self, item_id: ItemId, _text: &str) -> Option<UiProposal> {
+    pub fn find_proposal_for_item(&self, item_id: ItemId) -> Option<&UiProposal> {
         let active_id = self.active_doc_id?;
         self.proposals
             .get(&active_id)?
             .iter()
             .find(|p| p.target_item_id == item_id)
-            .cloned()
     }
 
     pub fn active_skills(&self) -> Vec<SkillManifest> {
         self.services.skills.list()
+    }
+
+    pub fn enabled_skills_count(&self) -> usize {
+        self.services.skills.enabled_count()
     }
 
     pub fn is_user_owned_skill(&self, skill: &SkillManifest) -> bool {
@@ -249,7 +455,7 @@ impl WorkspaceView {
     }
 
     pub fn split_preview_pane_width(&self) -> f32 {
-        compute_split_preview_pane_width(self.content_width(), self.preview_mode)
+        compute_split_preview_pane_width(self.content_width())
     }
 
     pub fn editor_pane_width(&self) -> f32 {
@@ -372,28 +578,58 @@ impl WorkspaceView {
         self.notice_generation = self.notice_generation.wrapping_add(1);
     }
 
+    pub fn primary_cv_view(&self) -> WorkspaceViewPage {
+        self.preferred_edit_mode.primary_cv_view()
+    }
+
     pub fn navigate_to(&mut self, page: WorkspaceViewPage, cx: &mut Context<Self>) {
         self.commit_preview_inline_edit(cx);
-        if page == WorkspaceViewPage::Preview {
+        let target_page = if page == WorkspaceViewPage::Editor
+            && !self.preferred_edit_mode.allows_standard_editor()
+        {
+            WorkspaceViewPage::Preview
+        } else {
+            page
+        };
+        if target_page == WorkspaceViewPage::Preview {
+            if !self.preferred_edit_mode.allows_on_page_editing() {
+                self.preview_mode = PreviewMode::PdfPrint;
+            } else if self.preferred_edit_mode == PreferredEditMode::PdfEditorOnly
+                && self.current_view != WorkspaceViewPage::Preview
+            {
+                self.preview_mode = PreviewMode::Interactive;
+            }
             self.flush_pending_now();
             self.trigger_pdf_preview_render(cx);
-        } else if page == WorkspaceViewPage::Editor && self.split_preview_open {
+        } else if target_page == WorkspaceViewPage::Editor && self.split_preview_open {
+            if !self.preferred_edit_mode.allows_on_page_editing() {
+                self.preview_mode = PreviewMode::PdfPrint;
+            }
             if self.current_view == WorkspaceViewPage::Privacy {
                 self.flush_pending_now();
                 self.trigger_pdf_preview_render(cx);
-            } else if self.rendered_images.is_empty() || self.rendered_doc_id != self.active_doc_id {
+            } else if self.rendered_images.is_empty() || self.rendered_doc_id != self.active_doc_id
+            {
                 self.trigger_pdf_preview_render(cx);
             }
-        } else if page == WorkspaceViewPage::Settings {
+        } else if target_page == WorkspaceViewPage::Settings {
             self.refresh_snapshots();
             if self.available_models.is_empty() && !self.models_loading && self.is_ai_configured() {
                 self.fetch_available_models(false, cx);
             }
-        } else if page == WorkspaceViewPage::Jobs {
+        } else if target_page == WorkspaceViewPage::Jobs {
             self.sync_job_source_and_cached_profiles(cx);
         }
         self.job_country_dropdown_open = false;
-        self.current_view = page;
+        self.current_view = target_page;
+        if let Some(active_id) = self.active_doc_id
+            && matches!(
+                target_page,
+                WorkspaceViewPage::Editor | WorkspaceViewPage::Preview | WorkspaceViewPage::Privacy
+            )
+        {
+            self.mark_document_open(active_id, target_page);
+        }
     }
 
     pub fn open_document(
@@ -406,7 +642,18 @@ impl WorkspaceView {
         self.flush_pending_now();
         self.active_doc_id = Some(id);
         self.sync_editor_input_rtl(self.active_doc_is_rtl(), cx);
-        self.current_view = page;
+        let target_page = if page == WorkspaceViewPage::Editor
+            && !self.preferred_edit_mode.allows_standard_editor()
+        {
+            WorkspaceViewPage::Preview
+        } else {
+            page
+        };
+        if self.preferred_edit_mode != PreferredEditMode::Both {
+            self.preview_mode = self.preferred_edit_mode.default_preview_mode();
+        }
+        self.current_view = target_page;
+        self.mark_document_open(id, target_page);
         self.refresh_snapshots();
         self.trigger_pdf_preview_render(cx);
     }
@@ -415,10 +662,61 @@ impl WorkspaceView {
         self.commit_preview_inline_edit(cx);
         self.flush_pending_now();
         self.active_doc_id = Some(id);
+        if let Some(doc) = self.documents.iter().find(|d| d.id == id) {
+            self.doc_history.ensure_baseline(doc);
+        }
         self.sync_editor_input_rtl(self.active_doc_is_rtl(), cx);
         self.editing_proposal_id = None;
         self.refresh_snapshots();
         self.trigger_pdf_preview_render(cx);
+    }
+
+    pub(super) fn save_ui_preferences(&self) {
+        let serialized = serialize_ui_preferences(self.theme.mode, self.preferred_edit_mode);
+        let _ = self
+            .services
+            .repository
+            .save_setting(settings_keys::UI_PREFERENCES, &serialized);
+    }
+
+    pub fn set_preferred_edit_mode(&mut self, mode: PreferredEditMode, cx: &mut Context<Self>) {
+        if self.preferred_edit_mode == mode {
+            return;
+        }
+        self.commit_preview_inline_edit(cx);
+        self.preferred_edit_mode = mode;
+        self.save_ui_preferences();
+
+        match mode {
+            PreferredEditMode::Both => {
+                self.notify("Edit mode set to Both editors (default).");
+            }
+            PreferredEditMode::StandardEditorOnly => {
+                self.preview_mode = PreviewMode::PdfPrint;
+                self.clamp_preview_scroll(true);
+                self.clamp_preview_scroll(false);
+                if self.active_doc_id.is_some() {
+                    self.flush_pending_now();
+                    self.trigger_pdf_preview_render(cx);
+                }
+                self.notify(
+                    "Edit mode set to Standard editor only — preview panels are now read-only PDF.",
+                );
+            }
+            PreferredEditMode::PdfEditorOnly => {
+                self.preview_mode = PreviewMode::Interactive;
+                if self.current_view == WorkspaceViewPage::Editor {
+                    self.current_view = WorkspaceViewPage::Preview;
+                    if let Some(active_id) = self.active_doc_id {
+                        self.open_doc_views
+                            .insert(active_id, WorkspaceViewPage::Preview);
+                    }
+                }
+                self.notify(
+                    "Edit mode set to PDF editor only — CVs now open directly in the full-page PDF editor.",
+                );
+            }
+        }
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
@@ -427,16 +725,7 @@ impl WorkspaceView {
             ThemeMode::Light => Theme::light(),
         };
         theme::set_active_theme_mode(mode);
-        let value = serde_json::json!({
-            "theme": match mode {
-                ThemeMode::Dark => "dark",
-                ThemeMode::Light => "light",
-            }
-        });
-        let _ = self
-            .services
-            .repository
-            .save_setting(settings_keys::UI_PREFERENCES, &value.to_string());
+        self.save_ui_preferences();
     }
 
     pub fn toggle_theme(&mut self) {
@@ -451,7 +740,18 @@ impl WorkspaceView {
         if matches!(self.active_dialog, Some(Dialog::ImportCv)) {
             self.import_draft = None;
         }
+        if matches!(self.active_dialog, Some(Dialog::NewMaster)) {
+            self.reset_master_craft_state();
+        }
         self.active_dialog = None;
+    }
+
+    pub fn reset_master_craft_state(&mut self) {
+        self.master_craft_generation = self.master_craft_generation.wrapping_add(1);
+        self.master_craft_loading = false;
+        self.master_craft_error = None;
+        self.master_prompt_attachments.clear();
+        self.master_prompt_has_text = false;
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -466,26 +766,386 @@ impl WorkspaceView {
     // Library & Master / Variation Creation
     // -----------------------------------------------------------------------
 
+    pub fn set_master_craft_inputs_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
+        self.master_title_input.update(cx, |input, cx| {
+            input.set_read_only(read_only, cx);
+            cx.notify();
+        });
+        self.master_prompt_input.update(cx, |input, cx| {
+            input.set_read_only(read_only, cx);
+            cx.notify();
+        });
+    }
+
     pub fn open_new_master_dialog(&mut self, cx: &mut Context<Self>) {
         self.commit_preview_inline_edit(cx);
+        self.new_master_mode = NewMasterMode::Template;
         self.new_master_language = CvLanguage::English;
+        self.reset_master_craft_state();
         self.master_title_input.update(cx, |input, cx| {
+            input.set_read_only(false, cx);
             input.set_rtl(false);
             input.set_placeholder(placeholders::master_title(false));
+            input.set_value("");
+            cx.notify();
+        });
+        self.master_prompt_input.update(cx, |input, cx| {
+            input.set_read_only(false, cx);
+            input.set_rtl(false);
+            input.set_placeholder(placeholders::master_craft_prompt(false));
             input.set_value("");
             cx.notify();
         });
         self.active_dialog = Some(Dialog::NewMaster);
     }
 
-    pub fn set_new_master_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
-        self.new_master_language = language;
-        let is_rtl = language.is_rtl();
+    pub fn set_new_master_mode(&mut self, mode: NewMasterMode, cx: &mut Context<Self>) {
+        if self.master_craft_loading || self.new_master_mode == mode {
+            return;
+        }
+        self.new_master_mode = mode;
+        self.master_craft_error = None;
+        let is_rtl = self.new_master_language.is_rtl();
+        let placeholder = match mode {
+            NewMasterMode::Template => placeholders::master_title(is_rtl),
+            NewMasterMode::AiPrompt => placeholders::master_title_optional(is_rtl),
+        };
         self.master_title_input.update(cx, |input, cx| {
-            input.set_rtl(is_rtl);
-            input.set_placeholder(placeholders::master_title(is_rtl));
+            input.set_placeholder(placeholder);
             cx.notify();
         });
+        if mode == NewMasterMode::AiPrompt
+            && self.available_models.is_empty()
+            && !self.models_loading
+            && self.is_ai_configured()
+        {
+            self.fetch_available_models(false, cx);
+        }
+    }
+
+    pub fn set_new_master_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
+        if self.master_craft_loading {
+            return;
+        }
+        self.new_master_language = language;
+        let is_rtl = language.is_rtl();
+        let title_placeholder = match self.new_master_mode {
+            NewMasterMode::Template => placeholders::master_title(is_rtl),
+            NewMasterMode::AiPrompt => placeholders::master_title_optional(is_rtl),
+        };
+        self.master_title_input.update(cx, |input, cx| {
+            input.set_rtl(is_rtl);
+            input.set_placeholder(title_placeholder);
+            cx.notify();
+        });
+        self.master_prompt_input.update(cx, |input, cx| {
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::master_craft_prompt(is_rtl));
+            cx.notify();
+        });
+    }
+
+    pub fn attach_master_prompt_images(&mut self, cx: &mut Context<Self>) {
+        use crate::ai::cv_builder::{
+            MAX_CRAFT_IMAGES, MAX_TOTAL_IMAGE_BYTES, format_attachment_size, load_image_attachment,
+        };
+        use crate::platform::{FileDialogFilter, OpenFileRequest};
+
+        if self.master_craft_loading {
+            return;
+        }
+        if self.master_prompt_attachments.len() >= MAX_CRAFT_IMAGES {
+            self.master_craft_error = Some(format!(
+                "Maximum of {MAX_CRAFT_IMAGES} photos attached. Remove an image before adding more."
+            ));
+            return;
+        }
+
+        let dialog_gen = self.master_craft_generation;
+        let rx = Self::prompt_open_multiple_files(
+            OpenFileRequest {
+                title: "Attach photos (certificates, diplomas, or screenshots)".to_string(),
+                initial_dir: Some(Self::initial_save_dir()),
+                filters: vec![
+                    FileDialogFilter {
+                        label: "Images (*.png, *.jpg, *.jpeg, *.webp)",
+                        extensions: &["png", "jpg", "jpeg", "webp"],
+                    },
+                    FileDialogFilter {
+                        label: "PNG Images (*.png)",
+                        extensions: &["png"],
+                    },
+                    FileDialogFilter {
+                        label: "JPEG Images (*.jpg, *.jpeg)",
+                        extensions: &["jpg", "jpeg"],
+                    },
+                    FileDialogFilter {
+                        label: "WebP Images (*.webp)",
+                        extensions: &["webp"],
+                    },
+                ],
+            },
+            cx,
+        );
+
+        cx.spawn(async move |this, cx| {
+            let paths = match rx.await {
+                Ok(Ok(paths)) if !paths.is_empty() => paths,
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.master_craft_generation == dialog_gen {
+                            view.master_craft_error =
+                                Some(format!("Could not open file picker: {err}"));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+            };
+
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut ok_items = Vec::new();
+                    let mut errors = Vec::new();
+                    for path in paths {
+                        match load_image_attachment(&path) {
+                            Ok(att) => ok_items.push(att),
+                            Err(err) => errors.push(err.to_string()),
+                        }
+                    }
+                    (ok_items, errors)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                if view.master_craft_generation != dialog_gen
+                    || !matches!(view.active_dialog, Some(Dialog::NewMaster))
+                {
+                    return;
+                }
+                let (ok_items, mut errors) = loaded;
+                let mut total_bytes: usize = view
+                    .master_prompt_attachments
+                    .iter()
+                    .map(|item| item.attachment.size_bytes)
+                    .sum();
+
+                for att in ok_items {
+                    if view.master_prompt_attachments.len() >= MAX_CRAFT_IMAGES {
+                        errors.push(format!(
+                            "Skipped \"{}\": limit of {MAX_CRAFT_IMAGES} attached photos reached.",
+                            att.file_name
+                        ));
+                        continue;
+                    }
+                    if total_bytes.saturating_add(att.size_bytes) > MAX_TOTAL_IMAGE_BYTES {
+                        errors.push(format!(
+                            "Skipped \"{}\": exceeds the {} combined image size limit.",
+                            att.file_name,
+                            format_attachment_size(MAX_TOTAL_IMAGE_BYTES)
+                        ));
+                        continue;
+                    }
+                    total_bytes += att.size_bytes;
+                    view.master_prompt_attachments.push(CraftPhotoAttachment {
+                        id: Uuid::new_v4(),
+                        attachment: att,
+                    });
+                }
+
+                if errors.is_empty() {
+                    view.master_craft_error = None;
+                } else {
+                    view.master_craft_error = Some(errors.join(" "));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_master_prompt_attachment(&mut self, id: Uuid) {
+        if self.master_craft_loading {
+            return;
+        }
+        self.master_prompt_attachments.retain(|item| item.id != id);
+        self.master_craft_error = None;
+    }
+
+    pub fn clear_master_prompt_attachments(&mut self) {
+        if self.master_craft_loading {
+            return;
+        }
+        self.master_prompt_attachments.clear();
+        self.master_craft_error = None;
+    }
+
+    pub fn craft_master_from_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.master_craft_loading {
+            return;
+        }
+        if !self.is_ai_configured() {
+            self.master_craft_error = Some(
+                "No AI provider is connected. Sign in with ChatGPT or add a Google Gemini API key in Settings."
+                    .to_string(),
+            );
+            return;
+        }
+
+        let raw_notes = self.master_prompt_input.read(cx).text().to_string();
+        let title_input = self.master_title_input.read(cx).text().trim().to_string();
+        let images: Vec<PromptImageAttachment> = self
+            .master_prompt_attachments
+            .iter()
+            .map(|item| item.attachment.clone())
+            .collect();
+
+        if raw_notes.trim().is_empty() && images.is_empty() {
+            self.master_craft_error = Some(
+                "Paste notes or WhatsApp messages, or attach at least one photo before crafting."
+                    .to_string(),
+            );
+            return;
+        }
+
+        self.commit_preview_inline_edit(cx);
+        self.master_craft_loading = true;
+        self.set_master_craft_inputs_read_only(true, cx);
+        self.master_craft_error = None;
+        self.master_craft_generation = self.master_craft_generation.wrapping_add(1);
+        let generation = self.master_craft_generation;
+        let language = self.new_master_language;
+        let ai = self.services.ai.clone();
+        let privacy = self.services.privacy.clone();
+        let title_hint = if title_input.is_empty() {
+            None
+        } else {
+            Some(title_input.clone())
+        };
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::runtime::handle().spawn(async move {
+            let outcome = crate::ai::cv_builder::craft_cv_from_prompt(
+                ai.as_ref(),
+                privacy.as_ref(),
+                language,
+                title_hint.as_deref(),
+                &raw_notes,
+                images,
+            )
+            .await;
+            let _ = tx.send(outcome);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(outcome) = rx.await else {
+                let _ = this.update(cx, |view, cx| {
+                    if view.master_craft_generation == generation {
+                        view.master_craft_loading = false;
+                        view.set_master_craft_inputs_read_only(false, cx);
+                        view.master_craft_error = Some(
+                            "CV crafting task stopped unexpectedly. Please try again.".to_string(),
+                        );
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                if view.master_craft_generation != generation
+                    || !matches!(view.active_dialog, Some(Dialog::NewMaster))
+                {
+                    return;
+                }
+                view.master_craft_loading = false;
+                view.set_master_craft_inputs_read_only(false, cx);
+
+                match outcome {
+                    Ok(crafted) => {
+                        let final_title = if !title_input.is_empty() {
+                            title_input
+                        } else if let Some(suggested) = crafted.suggested_title {
+                            suggested
+                        } else {
+                            match language {
+                                CvLanguage::English => "Crafted Master CV".to_string(),
+                                CvLanguage::Arabic => "سيرة ذاتية رئيسية".to_string(),
+                            }
+                        };
+
+                        let mut pii = PiiContactHeader::starter_for_language(language);
+                        if let Some(existing) =
+                            view.active_document().or_else(|| view.documents.first())
+                        {
+                            pii.contact_field_order = existing.pii_header.ordered_contact_fields();
+                        }
+                        if let Some(headline) = crafted.suggested_headline
+                            && view
+                                .services
+                                .privacy
+                                .scan(&headline, &PiiContactHeader::default())
+                                .is_empty()
+                        {
+                            pii.headline_job_title = Some(headline);
+                        }
+
+                        let section_count = crafted.body.sections.len();
+                        let redactions = crafted.text_redactions;
+                        match view
+                            .services
+                            .repository
+                            .create_root(&final_title, pii, crafted.body)
+                        {
+                            Ok(doc) => {
+                                let doc_id = doc.id;
+                                for sec in &doc.body.sections {
+                                    view.expanded_sections.insert(sec.id, true);
+                                    if let SectionKind::TimelineEntries { entries } = &sec.kind {
+                                        for entry in entries {
+                                            view.expanded_entries.insert(entry.id, true);
+                                        }
+                                    }
+                                }
+                                view.documents.push(doc);
+                                view.active_doc_id = Some(doc_id);
+                                view.preview_mode = view.preferred_edit_mode.default_preview_mode();
+                                view.split_preview_open = true;
+                                view.sync_editor_input_rtl(language.is_rtl(), cx);
+                                let target_view = view.primary_cv_view();
+                                view.current_view = target_view;
+                                view.mark_document_open(doc_id, target_view);
+                                view.reset_master_craft_state();
+                                view.active_dialog = None;
+                                view.refresh_snapshots();
+                                view.trigger_pdf_preview_render(cx);
+
+                                let pii_note = if redactions > 0 {
+                                    format!(" ({redactions} stray PII item(s) scrubbed from notes)")
+                                } else {
+                                    String::new()
+                                };
+                                view.notify(format!(
+                                    "Master CV \"{final_title}\" crafted with {section_count} section{}{pii_note}. Add your contact details in Personal info.",
+                                    if section_count == 1 { "" } else { "s" }
+                                ));
+                            }
+                            Err(err) => {
+                                view.master_craft_error =
+                                    Some(format!("Could not save crafted Master CV: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        view.master_craft_error = Some(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn create_master_from_dialog(&mut self, cx: &mut Context<Self>) {
@@ -524,16 +1184,23 @@ impl WorkspaceView {
                 }
                 self.documents.push(doc);
                 self.active_doc_id = Some(doc_id);
-                self.preview_mode = PreviewMode::Interactive;
+                self.preview_mode = self.preferred_edit_mode.default_preview_mode();
                 self.split_preview_open = true;
                 self.sync_editor_input_rtl(language.is_rtl(), cx);
-                self.current_view = WorkspaceViewPage::Editor;
+                let target_view = self.primary_cv_view();
+                self.current_view = target_view;
+                self.mark_document_open(doc_id, target_view);
                 self.active_dialog = None;
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
-                self.notify(format!(
-                    "Master CV \"{final_title}\" created — click any text on the page to edit."
-                ));
+                let msg = if self.preferred_edit_mode.allows_on_page_editing() {
+                    format!(
+                        "Master CV \"{final_title}\" created — click any text on the page to edit."
+                    )
+                } else {
+                    format!("Master CV \"{final_title}\" created.")
+                };
+                self.notify(msg);
             }
             Err(err) => {
                 self.notify_error(format!("Failed to create Master CV: {err}"));

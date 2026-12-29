@@ -7,7 +7,7 @@ use crate::ui::components::ui::{
     render_icon, render_icon_button, render_pill_badge, render_toggle,
 };
 use crate::ui::theme::{Theme, ThemeMode};
-use crate::ui::workspace::WorkspaceView;
+use crate::ui::workspace::{PreferredEditMode, WorkspaceView};
 use crate::updater::{CURRENT_VERSION, UpdateStatus, format_download_size};
 
 fn format_context_limit(tokens: u64) -> String {
@@ -76,11 +76,12 @@ pub fn render_settings_view(workspace: &WorkspaceView, cx: &mut Context<Workspac
                                 .line_height(px(20.0))
                                 .text_color(theme.secondary)
                                 .child(
-                                    "Appearance, AI providers (ChatGPT & Google Gemini), automatic updates, and local backups.",
+                                    "Appearance, editing mode, AI providers (ChatGPT & Google Gemini), automatic updates, and local backups.",
                                 ),
                         ),
                 )
                 .child(render_appearance_card(card_w, inner_w, theme, cx))
+                .child(render_edit_mode_card(workspace, card_w, inner_w, theme, cx))
                 .child(render_ai_engine_card(workspace, card_w, inner_w, theme, cx))
                 .child(render_updates_card(workspace, card_w, inner_w, theme, cx))
                 .child(render_data_card(workspace, card_w, inner_w, theme, cx)),
@@ -254,7 +255,6 @@ fn render_appearance_card(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_theme_option_card(
     id: &'static str,
     title: &'static str,
@@ -284,6 +284,7 @@ fn render_theme_option_card(
             theme.border_soft
         })
         .hover(|s| s.bg(theme.hover))
+        .active(|s| s.bg(theme.surface_elevated))
         .on_click(on_click)
         .child(
             div()
@@ -327,6 +328,192 @@ fn render_theme_option_card(
                             div()
                                 .text_size(px(12.0))
                                 .line_height(px(16.0))
+                                .text_color(theme.muted)
+                                .child(subtitle),
+                        ),
+                ),
+        )
+        .when(selected, |el| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .child(render_icon(IconName::Check, 16.0, theme.accent_icon)),
+            )
+        })
+}
+
+fn render_edit_mode_card(
+    workspace: &WorkspaceView,
+    card_w: f32,
+    inner_w: f32,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let active_mode = workspace.preferred_edit_mode;
+
+    div()
+        .w(px(card_w))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .p(px(20.0))
+        .rounded(px(8.0))
+        .bg(theme.surface)
+        .border_1()
+        .border_color(theme.border)
+        .gap(px(16.0))
+        .child(render_section_header(
+            inner_w,
+            IconName::Edit,
+            "Editing mode",
+            "Choose how CVs open and whether you edit in the structured editor, directly on the PDF page, or switch between both.",
+            theme,
+            None,
+        ))
+        .child(
+            div()
+                .w(px(inner_w))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(render_edit_mode_option_row(
+                    "edit-mode-both-btn",
+                    "Both editors",
+                    Some("Default"),
+                    "Use the structured CV editor with a switchable edit-on-page or print PDF side panel.",
+                    IconName::File,
+                    active_mode == PreferredEditMode::Both,
+                    inner_w,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_preferred_edit_mode(PreferredEditMode::Both, cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(render_edit_mode_option_row(
+                    "edit-mode-standard-btn",
+                    "Standard editor only",
+                    None,
+                    "Edit in the structured CV editor while the side panel and full view stay read-only PDF preview.",
+                    IconName::List,
+                    active_mode == PreferredEditMode::StandardEditorOnly,
+                    inner_w,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_preferred_edit_mode(PreferredEditMode::StandardEditorOnly, cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(render_edit_mode_option_row(
+                    "edit-mode-pdf-btn",
+                    "PDF editor only",
+                    None,
+                    "Open CVs directly in the full-page PDF editor for in-place text editing and drag-and-drop reordering.",
+                    IconName::Edit,
+                    active_mode == PreferredEditMode::PdfEditorOnly,
+                    inner_w,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_preferred_edit_mode(PreferredEditMode::PdfEditorOnly, cx);
+                        cx.notify();
+                    }),
+                )),
+        )
+}
+
+fn render_edit_mode_option_row(
+    id: &'static str,
+    title: &'static str,
+    tag: Option<&'static str>,
+    subtitle: &'static str,
+    icon: IconName,
+    selected: bool,
+    width: f32,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .flex_shrink_0()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .p(px(14.0))
+        .rounded(px(6.0))
+        .bg(if selected { theme.hover } else { theme.input })
+        .border_1()
+        .border_color(if selected {
+            theme.accent_border
+        } else {
+            theme.border_soft
+        })
+        .hover(|s| s.bg(theme.hover))
+        .active(|s| s.bg(theme.surface_elevated))
+        .on_click(on_click)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .size(px(34.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_soft)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(render_icon(
+                            icon,
+                            17.0,
+                            if selected {
+                                theme.accent_icon
+                            } else {
+                                theme.muted
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(title),
+                                )
+                                .when_some(tag, |el, badge| {
+                                    el.child(render_pill_badge(
+                                        badge,
+                                        BadgeShape::Tag,
+                                        theme.surface,
+                                        theme.secondary,
+                                        theme.border_soft,
+                                    ))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .line_height(px(16.5))
                                 .text_color(theme.muted)
                                 .child(subtitle),
                         ),
@@ -479,7 +666,6 @@ fn render_ai_engine_card(
         ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_provider_card(
     id: &'static str,
     title: &'static str,
@@ -512,6 +698,7 @@ fn render_provider_card(
             theme.border_soft
         })
         .hover(|s| s.bg(theme.hover))
+        .active(|s| s.bg(theme.surface_elevated))
         .on_click(on_click)
         .child(
             div()

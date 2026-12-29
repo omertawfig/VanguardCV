@@ -182,6 +182,31 @@ impl AssetSource for VanguardAssets {
                 r#"<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18m5-12 3 3-3 3" />"#,
                 r#"</svg>"#
             )),
+            "icons/undo.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />"#,
+                r#"</svg>"#
+            )),
+            "icons/redo.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="m15 14 5-5-5-5" /><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13" />"#,
+                r#"</svg>"#
+            )),
+            "icons/chevrons_up_down.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="m7 15 5 5 5-5M7 9l5-5 5 5" />"#,
+                r#"</svg>"#
+            )),
+            "icons/chevrons_down_up.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="m7 20 5-5 5 5M7 4l5 5 5-5" />"#,
+                r#"</svg>"#
+            )),
+            "icons/image.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />"#,
+                r#"</svg>"#
+            )),
             _ => None,
         };
 
@@ -224,6 +249,11 @@ impl AssetSource for VanguardAssets {
             "icons/list.svg".into(),
             "icons/panel_left_close.svg".into(),
             "icons/panel_left_open.svg".into(),
+            "icons/undo.svg".into(),
+            "icons/redo.svg".into(),
+            "icons/chevrons_up_down.svg".into(),
+            "icons/chevrons_down_up.svg".into(),
+            "icons/image.svg".into(),
         ])
     }
 }

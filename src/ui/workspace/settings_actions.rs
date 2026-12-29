@@ -1096,6 +1096,8 @@ impl WorkspaceView {
                 let restored_id = restored.id;
                 if let Some(slot) = self.documents.iter_mut().find(|d| d.id == restored_id) {
                     *slot = restored;
+                    self.doc_history
+                        .record_commit(slot, HistoryCommit::Discrete);
                 }
                 self.proposals.remove(&restored_id);
                 self.refresh_snapshots();

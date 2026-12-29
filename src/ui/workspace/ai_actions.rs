@@ -527,9 +527,12 @@ impl WorkspaceView {
 
         self.flush_pending_now();
 
-        if self.current_view != WorkspaceViewPage::Editor {
-            self.split_preview_open = true;
-            self.navigate_to(WorkspaceViewPage::Editor, cx);
+        let target_view = self.primary_cv_view();
+        if self.current_view != target_view {
+            if target_view == WorkspaceViewPage::Editor {
+                self.split_preview_open = true;
+            }
+            self.navigate_to(target_view, cx);
         }
 
         let target_doc = if create_variation {
@@ -557,6 +560,7 @@ impl WorkspaceView {
                     }
                     self.documents.push(branched.clone());
                     self.active_doc_id = Some(branched.id);
+                    self.mark_document_open(branched.id, target_view);
                     self.refresh_snapshots();
                     self.trigger_pdf_preview_render(cx);
                     branched
@@ -898,6 +902,7 @@ impl WorkspaceView {
                         } else {
                             *doc = candidate;
                         }
+                        self.doc_history.record_commit(doc, HistoryCommit::Discrete);
                         if let Some(list) = self.proposals.get_mut(&active_id) {
                             list.retain(|p| p.id != prop_id);
                         }
@@ -1047,6 +1052,7 @@ impl WorkspaceView {
                     } else {
                         *doc = candidate;
                     }
+                    self.doc_history.record_commit(doc, HistoryCommit::Discrete);
                     self.editing_proposal_id = None;
                     if blocked.is_empty() {
                         self.proposals.remove(&active_id);
@@ -1251,9 +1257,9 @@ impl WorkspaceView {
         self.active_dialog = Some(Dialog::PayloadPreview);
     }
 
-    pub fn build_payload_preview(&self) -> (String, usize) {
+    pub fn build_payload_preview(&self) -> (SharedString, usize) {
         let Some(doc) = self.active_document() else {
-            return ("{}".to_string(), 0);
+            return (SharedString::from("{}"), 0);
         };
         let fingerprint = payload_preview_fingerprint(doc);
         if let Some(cached) = self.payload_preview_cache.borrow().as_ref()
@@ -1263,9 +1269,11 @@ impl WorkspaceView {
         }
         match self.services.privacy.scrub(&doc.body, &doc.pii_header) {
             Ok(payload) => {
-                let pretty = serde_json::from_str::<serde_json::Value>(&payload.json)
-                    .and_then(|v| serde_json::to_string_pretty(&v))
-                    .unwrap_or(payload.json);
+                let pretty = SharedString::from(
+                    serde_json::from_str::<serde_json::Value>(&payload.json)
+                        .and_then(|v| serde_json::to_string_pretty(&v))
+                        .unwrap_or(payload.json),
+                );
                 *self.payload_preview_cache.borrow_mut() = Some(CachedPayloadPreview {
                     fingerprint,
                     pretty_json: pretty.clone(),
@@ -1273,8 +1281,23 @@ impl WorkspaceView {
                 });
                 (pretty, payload.redaction_count)
             }
-            Err(err) => (format!("{{\"error\": \"{err}\"}}"), 0),
+            Err(err) => (SharedString::from(format!("{{\"error\": \"{err}\"}}")), 0),
         }
+    }
+
+    /// Returns the number of PII tokens redacted for the active document,
+    /// reusing the cached payload preview without allocating a JSON copy.
+    pub fn payload_redaction_count(&self) -> usize {
+        let Some(doc) = self.active_document() else {
+            return 0;
+        };
+        let fingerprint = payload_preview_fingerprint(doc);
+        if let Some(cached) = self.payload_preview_cache.borrow().as_ref()
+            && cached.fingerprint == fingerprint
+        {
+            return cached.redaction_count;
+        }
+        self.build_payload_preview().1
     }
 
     pub fn open_export_dialog(&mut self) {

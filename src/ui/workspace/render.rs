@@ -11,6 +11,27 @@ impl Render for WorkspaceView {
             self.finish_editor_drag(cx);
         }
 
+        // Restore keyboard focus to the workspace shell if focus was left on an
+        // unmounted modal or inline input (so Ctrl+Z / Ctrl+Y / shortcuts always work).
+        if self.active_dialog.is_none()
+            && self.active_preview_edit.is_none()
+            && !self.focus_handle.is_focused(window)
+        {
+            let mounted_input_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.job_query_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.model_filter_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.gemini_api_key_input.read(cx).focus_handle(cx).is_focused(window)
+                || (self.editing_proposal_id.is_some()
+                    && self
+                        .proposal_edit_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window));
+            if !mounted_input_focused {
+                window.focus(&self.focus_handle);
+            }
+        }
+
         // Schedule automatic toast dismissal for any new notification
         if self.notice.is_some() && self.notice_generation != self.scheduled_notice_generation {
             self.scheduled_notice_generation = self.notice_generation;
@@ -61,7 +82,10 @@ impl Render for WorkspaceView {
             .overflow_hidden()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 if this.preview_pan_state.is_some() {
-                    if event.pressed_button == Some(MouseButton::Left) {
+                    if this.active_drag_item.is_some() || cx.has_active_drag() {
+                        this.end_preview_pan();
+                        cx.notify();
+                    } else if event.pressed_button == Some(MouseButton::Left) {
                         this.update_preview_pan(event.position, cx);
                     } else {
                         this.end_preview_pan();
@@ -104,7 +128,15 @@ impl Render for WorkspaceView {
                             this.toggle_split_preview(cx);
                         }
                         WorkspaceViewPage::Preview => {
-                            this.navigate_to(WorkspaceViewPage::Editor, cx);
+                            if this.preferred_edit_mode == PreferredEditMode::PdfEditorOnly {
+                                let next = match this.preview_mode {
+                                    PreviewMode::Interactive => PreviewMode::PdfPrint,
+                                    PreviewMode::PdfPrint => PreviewMode::Interactive,
+                                };
+                                this.set_preview_mode(next, cx);
+                            } else {
+                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                            }
                         }
                         _ => {
                             if this.active_document().is_some() {
@@ -123,11 +155,39 @@ impl Render for WorkspaceView {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseModal, _window, cx| {
+            .on_action(cx.listener(|this, _: &UndoEdit, window, cx| {
+                if this.active_dialog.is_none()
+                    && matches!(
+                        this.current_view,
+                        WorkspaceViewPage::Editor
+                            | WorkspaceViewPage::Preview
+                            | WorkspaceViewPage::Privacy
+                    )
+                    && this.undo_active_doc(cx)
+                {
+                    window.focus(&this.focus_handle);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RedoEdit, window, cx| {
+                if this.active_dialog.is_none()
+                    && matches!(
+                        this.current_view,
+                        WorkspaceViewPage::Editor
+                            | WorkspaceViewPage::Preview
+                            | WorkspaceViewPage::Privacy
+                    )
+                    && this.redo_active_doc(cx)
+                {
+                    window.focus(&this.focus_handle);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseModal, window, cx| {
                 if this.active_dialog.is_some() {
                     this.close_dialog();
+                    window.focus(&this.focus_handle);
                     cx.notify();
                 } else if this.cancel_or_commit_preview_inline_edit(cx) {
+                    window.focus(&this.focus_handle);
                     cx.notify();
                 }
             }))
@@ -172,10 +232,20 @@ impl Render for WorkspaceView {
                                                 | WorkspaceViewPage::Privacy
                                         ),
                                         |el| {
+                                            let is_pdf_only = self.preferred_edit_mode
+                                                == PreferredEditMode::PdfEditorOnly;
                                             let (back_target, back_tip) = match view {
                                                 WorkspaceViewPage::Editor => (
                                                     WorkspaceViewPage::Library,
                                                     "Back to CV library",
+                                                ),
+                                                WorkspaceViewPage::Preview if is_pdf_only => (
+                                                    WorkspaceViewPage::Library,
+                                                    "Back to CV library",
+                                                ),
+                                                WorkspaceViewPage::Privacy if is_pdf_only => (
+                                                    WorkspaceViewPage::Preview,
+                                                    "Back to PDF editor",
                                                 ),
                                                 _ => (
                                                     WorkspaceViewPage::Editor,
@@ -204,6 +274,7 @@ impl Render for WorkspaceView {
                                     )
                                     .child(render_topbar_breadcrumbs(
                                         view,
+                                        self.preferred_edit_mode,
                                         active_doc_info,
                                         parent_master_info,
                                         is_narrow,
@@ -239,6 +310,59 @@ impl Render for WorkspaceView {
                                         )
                                         .child(div().w(px(1.0)).h(px(18.0)).bg(theme.border))
                                     })
+                                    .when(
+                                        matches!(
+                                            view,
+                                            WorkspaceViewPage::Editor
+                                                | WorkspaceViewPage::Preview
+                                                | WorkspaceViewPage::Privacy
+                                        ) && self.active_doc_id.is_some(),
+                                        |el| {
+                                            let can_undo = self.can_undo_active();
+                                            let can_redo = self.can_redo_active();
+                                            el.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .child(render_icon_button(
+                                                        "topbar-undo-btn",
+                                                        IconName::Undo,
+                                                        "Undo (Ctrl+Z)",
+                                                        !can_undo,
+                                                        &theme,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.undo_active_doc(cx);
+                                                        }),
+                                                    ))
+                                                    .child(render_icon_button(
+                                                        "topbar-redo-btn",
+                                                        IconName::Redo,
+                                                        "Redo (Ctrl+Y)",
+                                                        !can_redo,
+                                                        &theme,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.redo_active_doc(cx);
+                                                        }),
+                                                    )),
+                                            )
+                                            .when(
+                                                matches!(
+                                                    view,
+                                                    WorkspaceViewPage::Editor
+                                                        | WorkspaceViewPage::Preview
+                                                ),
+                                                |d| {
+                                                    d.child(
+                                                        div()
+                                                            .w(px(1.0))
+                                                            .h(px(18.0))
+                                                            .bg(theme.border),
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
                                     .when(
                                         matches!(
                                             view,
@@ -882,6 +1006,7 @@ fn render_crumb_current(
 
 fn render_topbar_breadcrumbs(
     view: WorkspaceViewPage,
+    preferred_edit_mode: PreferredEditMode,
     active_doc: Option<(String, Option<DocumentId>)>,
     parent_master: Option<(DocumentId, String)>,
     is_narrow: bool,
@@ -895,6 +1020,7 @@ fn render_topbar_breadcrumbs(
         .items_center()
         .gap(px(2.0))
         .overflow_hidden();
+    let is_pdf_only = preferred_edit_mode == PreferredEditMode::PdfEditorOnly;
 
     match view {
         WorkspaceViewPage::Library => {
@@ -952,7 +1078,8 @@ fn render_topbar_breadcrumbs(
                             Some(190.0),
                             theme,
                             cx.listener(move |this, _, _, cx| {
-                                this.open_document(parent_id, WorkspaceViewPage::Editor, cx);
+                                let target = this.primary_cv_view();
+                                this.open_document(parent_id, target, cx);
                                 cx.notify();
                             }),
                         ))
@@ -971,6 +1098,56 @@ fn render_topbar_breadcrumbs(
                 trail = trail.child(render_crumb_current(
                     IconName::File,
                     view.display_name(),
+                    theme,
+                ));
+            }
+        }
+        WorkspaceViewPage::Preview if is_pdf_only => {
+            if !is_narrow {
+                trail = trail
+                    .child(render_crumb_link(
+                        "crumb-library",
+                        IconName::Folder,
+                        "CV library",
+                        "Return to CV library",
+                        None,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to(WorkspaceViewPage::Library, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(render_crumb_sep(theme));
+
+                if let Some((parent_id, parent_title)) = parent_master {
+                    trail = trail
+                        .child(render_crumb_link(
+                            "crumb-parent-master",
+                            IconName::Shield,
+                            parent_title,
+                            "Open parent Master CV",
+                            Some(190.0),
+                            theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_document(parent_id, WorkspaceViewPage::Preview, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_crumb_sep(theme));
+                }
+            }
+
+            if let Some((title, parent_id)) = active_doc {
+                let doc_icon = if parent_id.is_some() {
+                    IconName::Branch
+                } else {
+                    IconName::Shield
+                };
+                trail = trail.child(render_crumb_current(doc_icon, title, theme));
+            } else {
+                trail = trail.child(render_crumb_current(
+                    IconName::File,
+                    "PDF editor",
                     theme,
                 ));
             }
@@ -1003,16 +1180,22 @@ fn render_topbar_breadcrumbs(
                     } else {
                         IconName::Shield
                     };
+                    let doc_tip = if is_pdf_only {
+                        "Return to PDF editor"
+                    } else {
+                        "Return to CV editor"
+                    };
                     trail = trail
                         .child(render_crumb_link(
                             "crumb-active-doc",
                             doc_icon,
                             title,
-                            "Return to CV editor",
+                            doc_tip,
                             Some(220.0),
                             theme,
                             cx.listener(|this, _, _, cx| {
-                                this.navigate_to(WorkspaceViewPage::Editor, cx);
+                                let target = this.primary_cv_view();
+                                this.navigate_to(target, cx);
                                 cx.notify();
                             }),
                         ))

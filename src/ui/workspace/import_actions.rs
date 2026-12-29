@@ -160,16 +160,23 @@ impl WorkspaceView {
         {
             Ok(doc) => {
                 let doc_id = doc.id;
+                let is_rtl = doc.body.language.is_rtl();
                 self.documents.push(doc);
                 self.active_doc_id = Some(doc_id);
-                self.current_view = WorkspaceViewPage::Editor;
+                self.sync_editor_input_rtl(is_rtl, cx);
+                if self.preferred_edit_mode != PreferredEditMode::Both {
+                    self.preview_mode = self.preferred_edit_mode.default_preview_mode();
+                }
+                let target_view = self.primary_cv_view();
+                self.current_view = target_view;
+                self.mark_document_open(doc_id, target_view);
                 self.active_dialog = None;
                 self.import_draft = None;
                 self.import_lines_list_state.reset(0);
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
                 self.notify(format!(
-                    "Imported \"{final_title}\" as a Master CV. Add your details in Contact header inside the CV editor."
+                    "Imported \"{final_title}\" as a Master CV. Add your details in Contact details."
                 ));
             }
             Err(err) => {
@@ -283,9 +290,16 @@ impl WorkspaceView {
         {
             Ok(child) => {
                 let child_id = child.id;
+                let is_rtl = child.body.language.is_rtl();
                 self.documents.push(child);
                 self.active_doc_id = Some(child_id);
-                self.current_view = WorkspaceViewPage::Editor;
+                self.sync_editor_input_rtl(is_rtl, cx);
+                if self.preferred_edit_mode != PreferredEditMode::Both {
+                    self.preview_mode = self.preferred_edit_mode.default_preview_mode();
+                }
+                let target_view = self.primary_cv_view();
+                self.current_view = target_view;
+                self.mark_document_open(child_id, target_view);
                 self.active_dialog = None;
                 self.refresh_snapshots();
                 self.trigger_pdf_preview_render(cx);
@@ -340,7 +354,10 @@ impl WorkspaceView {
                 let mut removed_ids = child_ids.clone();
                 removed_ids.push(id);
                 self.documents.retain(|d| !removed_ids.contains(&d.id));
+                self.open_doc_ids.retain(|id| !removed_ids.contains(id));
                 for rid in &removed_ids {
+                    self.open_doc_views.remove(rid);
+                    self.doc_history.remove(*rid);
                     self.proposals.remove(rid);
                     self.ats_scores.remove(rid);
                     self.ai_summaries.remove(rid);

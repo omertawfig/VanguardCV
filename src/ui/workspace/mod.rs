@@ -29,9 +29,9 @@ use crate::contracts::{
     CustomHeaderField, CvDocument, CvLanguage, CvSection, DEFAULT_CHATGPT_MODEL,
     DEFAULT_GEMINI_MODEL, DocumentId, GEMINI_API_BASE_URL, GEMINI_API_KEY_URL,
     InlineRewriteRequest, ItemId, JobContext, ModelInfo, PdfFlowItemKey, PdfPageLayout,
-    PiiContactHeader, RenderedPage,
-    SanitizedCvBody, ScopedAiEditRequest, SectionKind, Services, SkillCategoryItem, SkillManifest,
-    SnapshotSummary, SocialLink, TimelineEntry, VariationRequest, settings_keys,
+    PiiContactHeader, PromptImageAttachment, RenderedPage, SanitizedCvBody, ScopedAiEditRequest,
+    SectionKind, Services, SkillCategoryItem, SkillManifest, SnapshotSummary, SocialLink,
+    TimelineEntry, VariationRequest, settings_keys,
 };
 use crate::credentials;
 use crate::db::archive;
@@ -71,6 +71,8 @@ gpui::actions!(
         ExportPdfShortcut,
         ToggleAiPanel,
         AcceptAllProposals,
+        UndoEdit,
+        RedoEdit,
         CloseModal,
     ]
 );
@@ -118,6 +120,19 @@ pub enum ExportFormat {
     #[default]
     Pdf,
     Docx,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewMasterMode {
+    #[default]
+    Template,
+    AiPrompt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftPhotoAttachment {
+    pub id: Uuid,
+    pub attachment: PromptImageAttachment,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -340,8 +355,8 @@ pub fn update_proposal_text(
 
 fn proposal_pii_warning(p: &AiProposal) -> Option<String> {
     let contains_token = match p {
-        AiProposal::BulletRewrite { proposed, .. } => proposed.contains("[REDACTED_PII_"),
-        AiProposal::SummaryRewrite { proposed, .. } => proposed.contains("[REDACTED_PII_"),
+        AiProposal::BulletRewrite { proposed, .. }
+        | AiProposal::SummaryRewrite { proposed, .. } => proposed.contains("[REDACTED_PII_"),
         AiProposal::SkillReorder { items, .. } => {
             items.iter().any(|s| s.contains("[REDACTED_PII_"))
         }
@@ -478,8 +493,25 @@ impl DragGhostView {
     }
 }
 
+/// Zero-visual drag view used inside the interactive PDF editor so dragging
+/// fields never paints a floating dark card over adjacent resume lines.
+pub struct EmptyDragGhostView;
+
+impl Render for EmptyDragGhostView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragAxis {
+    Vertical,
+    Horizontal { is_rtl: bool },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct DragSlideEntry {
+    pub initial_offset_x: f32,
     pub initial_offset_y: f32,
     pub seq: u64,
     pub started_at: std::time::Instant,
@@ -556,7 +588,7 @@ pub struct PreviewPanState {
 #[derive(Clone, Debug)]
 pub(super) struct CachedPayloadPreview {
     pub fingerprint: u64,
-    pub pretty_json: String,
+    pub pretty_json: SharedString,
     pub redaction_count: usize,
 }
 
@@ -577,6 +609,12 @@ pub struct WorkspaceView {
     pub current_view: WorkspaceViewPage,
     pub documents: Vec<CvDocument>,
     pub active_doc_id: Option<DocumentId>,
+    /// Session-only ordered list of open CV documents displayed beneath CV library.
+    pub open_doc_ids: Vec<DocumentId>,
+    /// Last active CV view (`Editor`, `Preview`, `Privacy`) remembered per open document.
+    pub open_doc_views: HashMap<DocumentId, WorkspaceViewPage>,
+    /// Per-document in-memory Undo/Redo edit stacks.
+    pub doc_history: DocumentHistory,
     pub default_cv_id: Option<DocumentId>,
     pub proposals: HashMap<DocumentId, Vec<UiProposal>>,
     pub ats_scores: HashMap<DocumentId, AtsScore>,
@@ -599,6 +637,7 @@ pub struct WorkspaceView {
     pub collapsed_masters: HashSet<DocumentId>,
     pub expanded_sections: HashMap<ItemId, bool>,
     pub expanded_entries: HashMap<ItemId, bool>,
+    pub preferred_edit_mode: PreferredEditMode,
     pub preview_mode: PreviewMode,
     pub active_preview_edit: Option<PreviewEditTarget>,
     pub preview_inline_input: Entity<TextInput>,
@@ -613,7 +652,7 @@ pub struct WorkspaceView {
     pub drag_did_reorder: bool,
     pub drag_slides: HashMap<ItemId, DragSlideEntry>,
     pub drag_slide_seq: u64,
-    pub active_drag_height: Option<f32>,
+    pub active_drag_extent: Option<f32>,
     pub last_drag_swap_at: Option<std::time::Instant>,
     pub rendered_images: Vec<Arc<RenderImage>>,
     pub rendered_doc_id: Option<DocumentId>,
@@ -631,6 +670,13 @@ pub struct WorkspaceView {
     // Form inputs
     pub master_title_input: Entity<TextInput>,
     pub new_master_language: CvLanguage,
+    pub new_master_mode: NewMasterMode,
+    pub master_prompt_input: Entity<TextInput>,
+    pub master_prompt_has_text: bool,
+    pub master_prompt_attachments: Vec<CraftPhotoAttachment>,
+    pub master_craft_loading: bool,
+    pub master_craft_error: Option<String>,
+    pub master_craft_generation: u64,
     pub variation_company_input: Entity<TextInput>,
     pub variation_role_input: Entity<TextInput>,
     pub variation_jd_input: Entity<TextInput>,
@@ -732,6 +778,8 @@ pub struct WorkspaceView {
     pub _model_filter_sub: Subscription,
     pub _job_query_sub: Subscription,
     pub _preview_inline_sub: Subscription,
+    pub _master_title_sub: Subscription,
+    pub _master_prompt_sub: Subscription,
     pub _app_quit_sub: Subscription,
 }
 
@@ -742,26 +790,14 @@ impl WorkspaceView {
             Duration::from_millis(400),
         ));
 
-        // Restore persisted theme preference
-        let initial_mode = services
+        // Restore persisted theme and preferred edit mode
+        let (initial_mode, initial_edit_mode) = services
             .repository
             .load_setting(settings_keys::UI_PREFERENCES)
             .ok()
             .flatten()
-            .and_then(|raw| {
-                serde_json::from_str::<serde_json::Value>(&raw)
-                    .ok()
-                    .and_then(|v| v.get("theme").and_then(|t| t.as_str()).map(str::to_string))
-                    .or(Some(raw))
-            })
-            .map(|val| {
-                if val.eq_ignore_ascii_case("light") {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                }
-            })
-            .unwrap_or(ThemeMode::Dark);
+            .map(|raw| parse_ui_preferences(&raw))
+            .unwrap_or((ThemeMode::Dark, PreferredEditMode::default()));
         theme::set_active_theme_mode(initial_mode);
         let initial_theme = match initial_mode {
             ThemeMode::Dark => Theme::dark(),
@@ -790,7 +826,12 @@ impl WorkspaceView {
 
         // Create text inputs
         let master_title_input =
-            cx.new(|cx| TextInput::new(cx).with_placeholder("e.g., Principal Security Engineer"));
+            cx.new(|cx| TextInput::new(cx).with_placeholder(placeholders::master_title(false)));
+        let master_prompt_input = cx.new(|cx| {
+            TextInput::new(cx)
+                .with_multiline(true)
+                .with_placeholder(placeholders::master_craft_prompt(false))
+        });
         let import_title_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Imported Master CV title"));
         let variation_company_input =
@@ -941,6 +982,46 @@ impl WorkspaceView {
                 }
             },
         );
+        let _master_title_sub = cx.subscribe(
+            &master_title_input,
+            |this, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Submit)
+                    && matches!(this.active_dialog, Some(Dialog::NewMaster))
+                {
+                    match this.new_master_mode {
+                        NewMasterMode::Template => {
+                            this.create_master_from_dialog(cx);
+                            cx.notify();
+                        }
+                        NewMasterMode::AiPrompt => {
+                            if !this.master_craft_loading
+                                && this.is_ai_configured()
+                                && (this.master_prompt_has_text
+                                    || !this.master_prompt_attachments.is_empty())
+                            {
+                                this.craft_master_from_prompt(cx);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        let _master_prompt_sub = cx.subscribe(
+            &master_prompt_input,
+            |this, _, event: &TextInputEvent, cx| {
+                if let TextInputEvent::Change(val) = event {
+                    let has_text = !val.trim().is_empty();
+                    if this.master_prompt_has_text != has_text {
+                        this.master_prompt_has_text = has_text;
+                        if has_text && this.master_craft_error.is_some() {
+                            this.master_craft_error = None;
+                        }
+                        cx.notify();
+                    }
+                }
+            },
+        );
         let _app_quit_sub = cx.on_app_quit(|this, cx| {
             this.prepare_for_app_close(cx);
             async {}
@@ -982,6 +1063,9 @@ impl WorkspaceView {
             current_view: WorkspaceViewPage::Library,
             documents: docs,
             active_doc_id,
+            open_doc_ids: Vec::new(),
+            open_doc_views: HashMap::new(),
+            doc_history: DocumentHistory::default(),
             default_cv_id,
             proposals: HashMap::new(),
             ats_scores: HashMap::new(),
@@ -1003,7 +1087,8 @@ impl WorkspaceView {
             collapsed_masters: HashSet::new(),
             expanded_sections: HashMap::new(),
             expanded_entries: HashMap::new(),
-            preview_mode: PreviewMode::Interactive,
+            preferred_edit_mode: initial_edit_mode,
+            preview_mode: initial_edit_mode.default_preview_mode(),
             active_preview_edit: None,
             preview_inline_input,
             preview_zoom: 100,
@@ -1017,7 +1102,7 @@ impl WorkspaceView {
             drag_did_reorder: false,
             drag_slides: HashMap::new(),
             drag_slide_seq: 0,
-            active_drag_height: None,
+            active_drag_extent: None,
             last_drag_swap_at: None,
             rendered_images: Vec::new(),
             rendered_doc_id: None,
@@ -1033,6 +1118,13 @@ impl WorkspaceView {
             interactive_pages_cache: RefCell::new(None),
             master_title_input,
             new_master_language: CvLanguage::English,
+            new_master_mode: NewMasterMode::Template,
+            master_prompt_input,
+            master_prompt_has_text: false,
+            master_prompt_attachments: Vec::new(),
+            master_craft_loading: false,
+            master_craft_error: None,
+            master_craft_generation: 0,
             variation_company_input,
             variation_role_input,
             variation_jd_input,
@@ -1134,6 +1226,8 @@ impl WorkspaceView {
             _model_filter_sub,
             _job_query_sub,
             _preview_inline_sub,
+            _master_title_sub,
+            _master_prompt_sub,
             _app_quit_sub,
         };
 
@@ -1177,6 +1271,38 @@ impl WorkspaceView {
                 let outcome = match rx.await {
                     Ok(Ok(Some(mut paths))) => Ok(paths.pop()),
                     Ok(Ok(None)) | Err(_) => Ok(None),
+                    Ok(Err(err)) => Err(err),
+                };
+                let _ = tx.send(outcome);
+            })
+            .detach();
+            out_rx
+        }
+    }
+
+    /// Opens a native multi-file open dialog (used for attaching multiple certificate/screenshot photos).
+    pub(super) fn prompt_open_multiple_files(
+        request: crate::platform::OpenFileRequest,
+        #[allow(unused_variables)] cx: &mut Context<Self>,
+    ) -> tokio::sync::oneshot::Receiver<anyhow::Result<Vec<PathBuf>>> {
+        #[cfg(target_os = "windows")]
+        {
+            crate::platform::pick_open_files_windows(request)
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let rx = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some(request.title.into()),
+            });
+            let (tx, out_rx) = tokio::sync::oneshot::channel();
+            cx.spawn(async move |_, _| {
+                let outcome = match rx.await {
+                    Ok(Ok(Some(paths))) => Ok(paths),
+                    Ok(Ok(None)) | Err(_) => Ok(Vec::new()),
                     Ok(Err(err)) => Err(err),
                 };
                 let _ = tx.send(outcome);
@@ -1383,15 +1509,20 @@ impl Focusable for WorkspaceView {
 
 mod ai_actions;
 mod documents;
+pub use documents::next_open_doc_after_close;
 mod editor_actions;
+pub use editor_actions::drag_crossed_threshold;
+mod history;
+pub use history::{DocEditSnapshot, DocumentHistory, HistoryCommit};
 mod import_actions;
 mod jobs_actions;
 pub mod placeholders;
 mod preview_edit;
 pub use preview_edit::{
-    InteractiveFlowItem, InteractivePage, InteractivePaperMetrics, PreviewEditTarget, PreviewMode,
-    compute_interactive_paper_metrics, compute_split_preview_pane_width,
-    partition_interactive_pages,
+    InteractiveFlowItem, InteractivePage, InteractivePaperMetrics, PreferredEditMode,
+    PreviewEditTarget, PreviewMode, compute_interactive_paper_metrics,
+    compute_split_preview_pane_width, parse_ui_preferences, partition_interactive_pages,
+    serialize_ui_preferences,
 };
 mod render;
 pub use render::{
