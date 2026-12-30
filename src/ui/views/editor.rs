@@ -16,6 +16,7 @@ use crate::ui::components::ui::{
 use crate::ui::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BASE, TEXT_MD, TEXT_SM, TEXT_XS, Theme};
 use crate::ui::workspace::{
     DragGhostView, EditorDragKind, EditorDragPayload, UiProposal, WorkspaceView, WorkspaceViewPage,
+    demote_entry_target_label, demote_section_target_label, promote_bullet_target_label,
 };
 
 pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
@@ -1882,6 +1883,25 @@ fn render_section_card(
                             }),
                         )
                     })
+                    .when_some(
+                        workspace
+                            .active_document()
+                            .and_then(|d| demote_section_target_label(&d.body, sec.id)),
+                        |el, tip| {
+                            let sec_id_demote = sec.id;
+                            el.child(render_icon_button(
+                                format!("sec-demote-{}", sec.id),
+                                IconName::LevelDown,
+                                tip,
+                                false,
+                                theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.demote_section_level(sec_id_demote, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        },
+                    )
                     .child(render_icon_button(
                         format!("sec-rename-{}", sec.id),
                         IconName::Edit,
@@ -2303,6 +2323,25 @@ fn render_section_content(
                                             }),
                                         ))
                                     })
+                                    .child({
+                                        let cat_sec_id_up = sec.id;
+                                        let cat_id_up = cat.id;
+                                        render_icon_button(
+                                            format!("cat-level-up-{}", cat.id),
+                                            IconName::LevelUp,
+                                            "Promote category to section header",
+                                            false,
+                                            theme,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.promote_category_level(
+                                                    cat_sec_id_up,
+                                                    cat_id_up,
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }),
+                                        )
+                                    })
                                     .child(render_icon_button(
                                         format!("edit-cat-{}", cat.id),
                                         IconName::Edit,
@@ -2561,6 +2600,41 @@ fn render_timeline_entry(
                     }),
                 )
             })
+            .child({
+                let sec_id_up = sec.id;
+                let entry_id_up = entry.id;
+                render_icon_button(
+                    format!("entry-level-up-{}", entry.id),
+                    IconName::LevelUp,
+                    "Promote entry to section header",
+                    false,
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        this.promote_entry_level(sec_id_up, entry_id_up, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .when_some(
+                workspace
+                    .active_document()
+                    .and_then(|d| demote_entry_target_label(&d.body, sec.id, entry.id)),
+                |el, tip| {
+                    let sec_id_dn = sec.id;
+                    let entry_id_dn = entry.id;
+                    el.child(render_icon_button(
+                        format!("entry-level-down-{}", entry.id),
+                        IconName::LevelDown,
+                        tip,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.demote_entry_level(sec_id_dn, entry_id_dn, cx);
+                            cx.notify();
+                        }),
+                    ))
+                },
+            )
             .child({
                 let sec_id_edit = sec.id;
                 render_icon_button(
@@ -3042,6 +3116,21 @@ fn render_bullet_row(
                                 cx.notify();
                             }),
                         ))
+                    })
+                    .child({
+                        let sec_id_up = sec.id;
+                        let bullet_id_up = item.id;
+                        render_icon_button(
+                            format!("bullet-level-up-{}", item.id),
+                            IconName::LevelUp,
+                            promote_bullet_target_label(entry_id),
+                            false,
+                            theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.promote_bullet_level(sec_id_up, entry_id, bullet_id_up, cx);
+                                cx.notify();
+                            }),
+                        )
                     })
                     .child({
                         let sec_id_edit = sec.id;

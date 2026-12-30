@@ -689,7 +689,9 @@ pub struct WorkspaceView {
     pub entry_start_input: Entity<TextInput>,
     pub entry_end_input: Entity<TextInput>,
     pub entry_is_current: bool,
+    pub entry_dialog_level: ItemHierarchyLevel,
     pub bullet_text_input: Entity<TextInput>,
+    pub bullet_dialog_level: ItemHierarchyLevel,
     pub proposal_edit_input: Entity<TextInput>,
     pub rewrite_instruction_input: Entity<TextInput>,
     pub rewrite_selected_skills: HashSet<String>,
@@ -1137,7 +1139,9 @@ impl WorkspaceView {
             entry_start_input,
             entry_end_input,
             entry_is_current: false,
+            entry_dialog_level: ItemHierarchyLevel::EntryHeader,
             bullet_text_input,
+            bullet_dialog_level: ItemHierarchyLevel::BulletPoint,
             proposal_edit_input,
             rewrite_instruction_input,
             rewrite_selected_skills: HashSet::new(),
@@ -1512,6 +1516,13 @@ mod documents;
 pub use documents::next_open_doc_after_close;
 mod editor_actions;
 pub use editor_actions::drag_crossed_threshold;
+mod hierarchy;
+pub use hierarchy::{
+    HierarchyChangeOutcome, ItemHierarchyLevel, demote_entry_target_label, demote_entry_to_bullet,
+    demote_section, demote_section_target_label, format_entry_as_bullet_text,
+    promote_bullet_target_label, promote_bullet_to_entry, promote_bullet_to_section,
+    promote_category_to_section, promote_entry_to_section,
+};
 mod history;
 pub use history::{DocEditSnapshot, DocumentHistory, HistoryCommit};
 mod import_actions;

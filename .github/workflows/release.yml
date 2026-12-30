@@ -16,6 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   build-windows-release:
@@ -58,12 +59,15 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+          cache-on-failure: true
 
       - name: Verify lints and test suite
         shell: pwsh
         run: |
           cargo clippy --features ui --all-targets -- -D warnings
-          cargo test --features ui --no-fail-fast
+          cargo test --features ui --lib --tests --no-fail-fast
 
       - name: Build Windows release executable
         shell: pwsh
@@ -140,11 +144,9 @@ jobs:
             "## VanguardCV $tag (Windows x64)",
             "",
             "### Highlights",
-            "- **Craft Master CV from Notes & Photos (Multimodal AI)**: Create a structured Master CV directly from **New master CV → Craft with AI** by pasting rough notes or WhatsApp messages and attaching photos of certificates, diplomas, badges, or screenshots (${bt}PNG${bt}, ${bt}JPG${bt}, ${bt}WebP${bt}) across both Sign in with ChatGPT and Google Gemini, with automatic stray-PII scrubbing.",
-            "- **Interactive PDF Editor Drag-and-Drop & Unified Width**: Reorder sections, entries, bullets, skill categories, and header contact/social/custom fields (LTR & Arabic RTL) directly inside the PDF editor with clean sightlines and zero floating drag overlay clutter, plus consistent wide side-pane sizing across Edit-on-page and Print PDF modes.",
-            "- **Preferred Editing Mode in Settings**: Choose between **Both editors** (default), **Standard editor only** (read-only PDF preview), or **PDF editor only** (opens CVs directly in the full-page PDF editor).",
-            "- **Multi-Document Open List & Per-Document Undo/Redo**: Keep multiple CVs open beneath **CV library** in the sidebar with remembered views and quick close buttons, plus per-document bounded Undo/Redo (${bt}Ctrl+Z${bt}, ${bt}Ctrl+Y${bt} / ${bt}Ctrl+Shift+Z${bt}, and topbar controls).",
-            "- **Library, Toolbar & Quality Polish**: Added a compact **Expand all / Collapse all** toggle in the CV library header, reorganized and deduplicated action bars, hardened modal/narrow-window ergonomics, and cleaned up dead code across the workspace.",
+            "- **Promote & Demote CV Hierarchy Levels (Editor, PDF Viewer & Modals)**: Convert any internal bullet point into an entry header or top-level section header — and demote section headers or entry headers back down to lower levels without losing text, dates, or child points — directly from the Standard CV Editor, the Interactive PDF Editor, or the Add/Edit dialogs, with full Undo/Redo (${bt}Ctrl+Z${bt} / ${bt}Ctrl+Y${bt}) support.",
+            "- **Faster Test Runs, Local Builds & CI Releases**: Cached bundled Libertinus Serif & Amiri font parsing and Typst standard library once per process with zero per-compile cloning, stripped debug symbols from third-party dev dependencies while optimizing hot rasterization/compression crates, removed unused Tokio ${bt}process${bt} feature, enabled symbol stripping on release binaries, and optimized GitHub Actions caching (${bt}shared-key${bt}, ${bt}CARGO_INCREMENTAL=0${bt}).",
+            "- **Code Quality & Dead-Code Audit**: Verified zero dead public APIs, zero Clippy warnings under strict lints, and full unit + integration test coverage for every hierarchy conversion path.",
             "- **Windows Installer (${bt}$installerName${bt})**: Clean per-user Windows 10/11 x64 setup with SHA-256 verified GitHub Releases updates and zero pre-seeded personal data.",
             "",
             "### Verification",

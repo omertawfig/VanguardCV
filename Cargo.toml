@@ -5,7 +5,7 @@ ui = []
 
 [package]
 name = "vanguard-cv"
-version = "0.0.7"
+version = "0.0.8"
 edition = "2024"
 rust-version = "1.90"
 authors = ["Omer Tawfig"]
@@ -34,7 +34,6 @@ tokio = { version = "1.54", features = [
     "sync",
     "time",
     "fs",
-    "process",
     "net",
 ] }
 futures = "0.3"
@@ -110,6 +109,30 @@ ring = "0.17"
 
 [profile.dev]
 debug = 1
+
+# Skip PDB debug symbol generation for third-party dependencies to speed up MSVC linking and dev builds.
+[profile.dev.package."*"]
+debug = 0
+
+# Optimize tiny rasterization, compression, and font-parsing crates for fast PDF preview & test runs.
+[profile.dev.package.tiny-skia]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.flate2]
+opt-level = 2
+debug = 0
+
+[profile.dev.package.ttf-parser]
+opt-level = 2
+debug = 0
+
+[profile.release]
+strip = "symbols"
 
 # Local RTL/BiDi fix for gpui 0.2.2 (DirectWrite DrawGlyphRun bidiLevel & baselineOriginX,
 # LineLayout RTL caret/hit-testing, BiDi decoration runs, and logical RTL word wrapping).

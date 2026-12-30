@@ -75,6 +75,8 @@ pub enum IconName {
     ChevronsUpDown,
     ChevronsDownUp,
     Image,
+    LevelUp,
+    LevelDown,
 }
 
 impl IconName {
@@ -118,6 +120,8 @@ impl IconName {
             IconName::ChevronsUpDown => "icons/chevrons_up_down.svg",
             IconName::ChevronsDownUp => "icons/chevrons_down_up.svg",
             IconName::Image => "icons/image.svg",
+            IconName::LevelUp => "icons/level_up.svg",
+            IconName::LevelDown => "icons/level_down.svg",
         }
     }
 }

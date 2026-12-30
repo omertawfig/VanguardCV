@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::{Result, anyhow};
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
@@ -43,33 +44,48 @@ const TEMPLATE_ARABIC: &str = include_str!("../../assets/templates/classic_arabi
 /// Pixels per typographic point for raster previews (2.5 = 180 DPI for HiDPI crispness).
 const PREVIEW_PIXELS_PER_POINT: f64 = 2.5;
 
-/// Embedded Typst compiler used for both PDF export and preview rasterization.
-pub struct TypstCompiler {
+struct TypstSharedResources {
     library: LazyHash<Library>,
     book: LazyHash<FontBook>,
     fonts: Vec<Font>,
 }
 
-impl TypstCompiler {
-    /// Loads the bundled fonts and builds the Typst standard library.
-    pub fn new() -> Result<Self> {
+static SHARED_TYPST_RESOURCES: OnceLock<Result<TypstSharedResources, String>> = OnceLock::new();
+static MAIN_FILE_ID: OnceLock<FileId> = OnceLock::new();
+
+fn shared_typst_resources() -> Result<&'static TypstSharedResources> {
+    let cached = SHARED_TYPST_RESOURCES.get_or_init(|| {
         let fonts: Vec<Font> = FONT_FILES
             .iter()
             .flat_map(|data| Font::iter(Bytes::new(*data)))
             .collect();
 
         if fonts.is_empty() {
-            return Err(anyhow!(
-                "bundled Libertinus Serif / Amiri fonts failed to load"
-            ));
+            return Err("bundled Libertinus Serif / Amiri fonts failed to load".to_string());
         }
 
         let book = FontBook::from_fonts(fonts.iter());
-
-        Ok(Self {
+        Ok(TypstSharedResources {
             library: LazyHash::new(Library::default()),
             book: LazyHash::new(book),
             fonts,
+        })
+    });
+
+    cached.as_ref().map_err(|msg| anyhow!("{msg}"))
+}
+
+/// Embedded Typst compiler used for both PDF export and preview rasterization.
+pub struct TypstCompiler {
+    resources: &'static TypstSharedResources,
+}
+
+impl TypstCompiler {
+    /// Returns a compiler backed by the process-wide parsed Libertinus Serif &
+    /// Amiri font book and Typst standard library (parsed once on first use).
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            resources: shared_typst_resources()?,
         })
     }
 
@@ -79,12 +95,7 @@ impl TypstCompiler {
         pii: &PiiContactHeader,
         body: &SanitizedCvBody,
     ) -> Result<PagedDocument> {
-        let world = CvWorld::new(
-            self.library.clone(),
-            self.book.clone(),
-            self.fonts.clone(),
-            build_source(pii, body),
-        );
+        let world = CvWorld::new(self.resources, build_source(pii, body));
 
         let warned = typst::compile::<PagedDocument>(&world);
         for warning in &warned.warnings {
@@ -240,40 +251,31 @@ fn unpremultiply_rgba(data: &mut [u8]) {
 }
 
 /// The minimal in-memory [`World`] required for a single CV compilation.
-struct CvWorld {
-    library: LazyHash<Library>,
-    book: LazyHash<FontBook>,
-    fonts: Vec<Font>,
+struct CvWorld<'a> {
+    resources: &'a TypstSharedResources,
     main: FileId,
     source: Source,
 }
 
-impl CvWorld {
-    fn new(
-        library: LazyHash<Library>,
-        book: LazyHash<FontBook>,
-        fonts: Vec<Font>,
-        text: String,
-    ) -> Self {
+impl<'a> CvWorld<'a> {
+    fn new(resources: &'a TypstSharedResources, text: String) -> Self {
         let main = main_file_id();
         let source = Source::new(main, text);
         Self {
-            library,
-            book,
-            fonts,
+            resources,
             main,
             source,
         }
     }
 }
 
-impl World for CvWorld {
+impl World for CvWorld<'_> {
     fn library(&self) -> &LazyHash<Library> {
-        &self.library
+        &self.resources.library
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
+        &self.resources.book
     }
 
     fn main(&self) -> FileId {
@@ -294,7 +296,7 @@ impl World for CvWorld {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index).cloned()
+        self.resources.fonts.get(index).cloned()
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
@@ -303,11 +305,13 @@ impl World for CvWorld {
 }
 
 fn main_file_id() -> FileId {
-    let path = RootedPath::new(
-        VirtualRoot::Project,
-        VirtualPath::new("main.typ").expect("main.typ is a valid virtual path"),
-    );
-    FileId::new(path)
+    *MAIN_FILE_ID.get_or_init(|| {
+        let path = RootedPath::new(
+            VirtualRoot::Project,
+            VirtualPath::new("main.typ").expect("main.typ is a valid virtual path"),
+        );
+        FileId::new(path)
+    })
 }
 
 fn format_diagnostics(errors: &[SourceDiagnostic]) -> String {

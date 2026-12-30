@@ -6915,7 +6915,6 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -7927,7 +7926,7 @@ dependencies = [
 
 [[package]]
 name = "vanguard-cv"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "aho-corasick",
  "anyhow",

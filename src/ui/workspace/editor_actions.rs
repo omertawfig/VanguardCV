@@ -261,6 +261,7 @@ impl WorkspaceView {
         let is_rtl = self.active_doc_is_rtl();
         self.editing_entry_id = None;
         self.entry_is_current = false;
+        self.entry_dialog_level = ItemHierarchyLevel::EntryHeader;
         self.entry_org_input.update(cx, |i, cx| {
             i.set_rtl(is_rtl);
             i.set_value("");
@@ -316,6 +317,7 @@ impl WorkspaceView {
         let is_rtl = self.active_doc_is_rtl();
         self.editing_entry_id = Some(entry_id);
         self.entry_is_current = is_current;
+        self.entry_dialog_level = ItemHierarchyLevel::EntryHeader;
         self.entry_org_input.update(cx, |i, cx| {
             i.set_rtl(is_rtl);
             i.set_value(org);
@@ -365,39 +367,149 @@ impl WorkspaceView {
         } else {
             Some(end)
         };
+        let target_level = self.entry_dialog_level;
+        let mut created_sec_id = None;
+        let mut created_entry_id = None;
+        let mut notice = if is_new {
+            "Entry added.".to_string()
+        } else {
+            "Entry updated.".to_string()
+        };
 
         if let Some(doc) = self
             .documents
             .iter_mut()
             .find(|d| Some(d.id) == self.active_doc_id)
-            && let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
-            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
         {
-            if is_new {
-                let mut entry = TimelineEntry::new(org, start);
-                entry.secondary_heading = secondary;
-                entry.end_date = end_date;
-                entry.is_current = is_current;
-                self.expanded_entries.insert(entry.id, true);
-                entries.push(entry);
-            } else if let Some(eid) = self.editing_entry_id
-                && let Some(existing) = entries.iter_mut().find(|e| e.id == eid)
-            {
-                existing.primary_heading = org;
-                existing.secondary_heading = secondary;
-                existing.start_date = start;
-                existing.end_date = end_date;
-                existing.is_current = is_current;
+            let language = doc.body.language;
+            match target_level {
+                ItemHierarchyLevel::EntryHeader => {
+                    if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                        && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                    {
+                        if is_new {
+                            let mut entry = TimelineEntry::new(org, start);
+                            entry.secondary_heading = secondary;
+                            entry.end_date = end_date;
+                            entry.is_current = is_current;
+                            created_entry_id = Some(entry.id);
+                            entries.push(entry);
+                        } else if let Some(eid) = self.editing_entry_id
+                            && let Some(existing) = entries.iter_mut().find(|e| e.id == eid)
+                        {
+                            existing.primary_heading = org;
+                            existing.secondary_heading = secondary;
+                            existing.start_date = start;
+                            existing.end_date = end_date;
+                            existing.is_current = is_current;
+                        }
+                    }
+                }
+                ItemHierarchyLevel::SectionHeader => {
+                    if is_new {
+                        if let Some(sec_idx) =
+                            doc.body.sections.iter().position(|s| s.id == section_id)
+                        {
+                            let new_sec_id = Uuid::new_v4();
+                            created_sec_id = Some(new_sec_id);
+                            let has_extra = secondary.is_some()
+                                || !start.is_empty()
+                                || end_date.is_some()
+                                || is_current;
+                            let kind = if has_extra {
+                                let mut sub = TimelineEntry::new(
+                                    secondary.unwrap_or_else(|| org.clone()),
+                                    start,
+                                );
+                                sub.end_date = end_date;
+                                sub.is_current = is_current;
+                                created_entry_id = Some(sub.id);
+                                SectionKind::TimelineEntries { entries: vec![sub] }
+                            } else {
+                                SectionKind::TimelineEntries {
+                                    entries: Vec::new(),
+                                }
+                            };
+                            doc.body.sections.insert(
+                                sec_idx + 1,
+                                CvSection {
+                                    id: new_sec_id,
+                                    origin_item_id: None,
+                                    title: org,
+                                    enabled: true,
+                                    kind,
+                                },
+                            );
+                            notice = "Added as section header.".to_string();
+                        }
+                    } else if let Some(eid) = self.editing_entry_id {
+                        if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                            && let Some(existing) = entries.iter_mut().find(|e| e.id == eid)
+                        {
+                            existing.primary_heading = org;
+                            existing.secondary_heading = secondary;
+                            existing.start_date = start;
+                            existing.end_date = end_date;
+                            existing.is_current = is_current;
+                        }
+                        if let Some(outcome) =
+                            promote_entry_to_section(&mut doc.body, section_id, eid)
+                        {
+                            created_sec_id = outcome.created_section_id;
+                            created_entry_id = outcome.created_entry_id;
+                            notice = outcome.summary;
+                        }
+                    }
+                }
+                ItemHierarchyLevel::BulletPoint => {
+                    if is_new {
+                        let mut temp = TimelineEntry::new(org, start);
+                        temp.secondary_heading = secondary;
+                        temp.end_date = end_date;
+                        temp.is_current = is_current;
+                        let bullet_text = format_entry_as_bullet_text(&temp, language);
+                        if !bullet_text.is_empty()
+                            && let Some(sec) =
+                                doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                            && let Some(last_entry) = entries.last_mut()
+                        {
+                            last_entry.bullets.push(BulletItem::new(bullet_text));
+                            notice = "Added as bullet point.".to_string();
+                        }
+                    } else if let Some(eid) = self.editing_entry_id {
+                        if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                            && let Some(existing) = entries.iter_mut().find(|e| e.id == eid)
+                        {
+                            existing.primary_heading = org;
+                            existing.secondary_heading = secondary;
+                            existing.start_date = start;
+                            existing.end_date = end_date;
+                            existing.is_current = is_current;
+                        }
+                        if let Some(outcome) =
+                            demote_entry_to_bullet(&mut doc.body, section_id, eid)
+                        {
+                            notice = outcome.summary;
+                        }
+                    }
+                }
             }
         }
 
+        if let Some(sec_id) = created_sec_id {
+            self.expanded_sections.insert(sec_id, true);
+        }
+        if let Some(eid) = created_entry_id {
+            self.expanded_entries.insert(eid, true);
+        }
+        self.interactive_pages_cache.borrow_mut().take();
+        self.prune_orphaned_proposals_for_active();
         self.persist_active_doc(cx);
         self.active_dialog = None;
-        self.notify(if is_new {
-            "Entry added."
-        } else {
-            "Entry updated."
-        });
+        self.notify(notice);
     }
 
     pub fn delete_current_entry(&mut self, cx: &mut Context<Self>) {
@@ -430,6 +542,7 @@ impl WorkspaceView {
     ) {
         let is_rtl = self.active_doc_is_rtl();
         self.editing_bullet_id = None;
+        self.bullet_dialog_level = ItemHierarchyLevel::BulletPoint;
         self.bullet_text_input.update(cx, |i, cx| {
             i.set_rtl(is_rtl);
             i.set_value("");
@@ -469,6 +582,7 @@ impl WorkspaceView {
 
         let is_rtl = self.active_doc_is_rtl();
         self.editing_bullet_id = Some(bullet_id);
+        self.bullet_dialog_level = ItemHierarchyLevel::BulletPoint;
         self.bullet_text_input.update(cx, |i, cx| {
             i.set_rtl(is_rtl);
             i.set_value(text);
@@ -493,50 +607,258 @@ impl WorkspaceView {
 
         let text = self.bullet_text_input.read(cx).text().trim().to_string();
         if text.is_empty() {
-            self.notify_error("Achievement text cannot be empty.");
+            self.notify_error("Text cannot be empty.");
             return;
         }
+
+        let target_level = self.bullet_dialog_level;
+        let mut created_sec_id = None;
+        let mut created_entry_id = None;
+        let mut notice = if is_new {
+            "Achievement added.".to_string()
+        } else {
+            "Achievement updated.".to_string()
+        };
 
         if let Some(doc) = self
             .documents
             .iter_mut()
             .find(|d| Some(d.id) == self.active_doc_id)
-            && let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
         {
-            match &mut sec.kind {
-                SectionKind::TimelineEntries { entries } => {
-                    if let Some(eid) = entry_id
-                        && let Some(entry) = entries.iter_mut().find(|e| e.id == eid)
-                    {
-                        if is_new {
-                            entry.bullets.push(BulletItem::new(text));
-                        } else if let Some(bid) = self.editing_bullet_id
+            match target_level {
+                ItemHierarchyLevel::BulletPoint => {
+                    if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id) {
+                        match &mut sec.kind {
+                            SectionKind::TimelineEntries { entries } => {
+                                if let Some(eid) = entry_id
+                                    && let Some(entry) = entries.iter_mut().find(|e| e.id == eid)
+                                {
+                                    if is_new {
+                                        entry.bullets.push(BulletItem::new(text));
+                                    } else if let Some(bid) = self.editing_bullet_id
+                                        && let Some(b) =
+                                            entry.bullets.iter_mut().find(|b| b.id == bid)
+                                    {
+                                        b.text = text;
+                                    }
+                                }
+                            }
+                            SectionKind::SimpleBulletList { items } => {
+                                if is_new {
+                                    items.push(BulletItem::new(text));
+                                } else if let Some(bid) = self.editing_bullet_id
+                                    && let Some(b) = items.iter_mut().find(|b| b.id == bid)
+                                {
+                                    b.text = text;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ItemHierarchyLevel::EntryHeader => {
+                    if is_new {
+                        if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                        {
+                            let new_entry = TimelineEntry::new(text, "");
+                            created_entry_id = Some(new_entry.id);
+                            let insert_pos = entry_id
+                                .and_then(|eid| entries.iter().position(|e| e.id == eid))
+                                .map(|idx| idx + 1)
+                                .unwrap_or(entries.len());
+                            entries.insert(insert_pos, new_entry);
+                            notice = "Added as entry header.".to_string();
+                        }
+                    } else if let (Some(eid), Some(bid)) = (entry_id, self.editing_bullet_id) {
+                        if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                            && let SectionKind::TimelineEntries { entries } = &mut sec.kind
+                            && let Some(entry) = entries.iter_mut().find(|e| e.id == eid)
                             && let Some(b) = entry.bullets.iter_mut().find(|b| b.id == bid)
                         {
                             b.text = text;
                         }
+                        if let Some(outcome) =
+                            promote_bullet_to_entry(&mut doc.body, section_id, eid, bid)
+                        {
+                            created_entry_id = outcome.created_entry_id;
+                            notice = outcome.summary;
+                        }
                     }
                 }
-                SectionKind::SimpleBulletList { items } => {
+                ItemHierarchyLevel::SectionHeader => {
                     if is_new {
-                        items.push(BulletItem::new(text));
-                    } else if let Some(bid) = self.editing_bullet_id
-                        && let Some(b) = items.iter_mut().find(|b| b.id == bid)
-                    {
-                        b.text = text;
+                        if let Some(sec_idx) =
+                            doc.body.sections.iter().position(|s| s.id == section_id)
+                        {
+                            let new_sec_id = Uuid::new_v4();
+                            created_sec_id = Some(new_sec_id);
+                            let new_kind = match &doc.body.sections[sec_idx].kind {
+                                SectionKind::TimelineEntries { .. } => {
+                                    SectionKind::TimelineEntries {
+                                        entries: Vec::new(),
+                                    }
+                                }
+                                _ => SectionKind::SimpleBulletList { items: Vec::new() },
+                            };
+                            doc.body.sections.insert(
+                                sec_idx + 1,
+                                CvSection {
+                                    id: new_sec_id,
+                                    origin_item_id: None,
+                                    title: text,
+                                    enabled: true,
+                                    kind: new_kind,
+                                },
+                            );
+                            notice = "Added as section header.".to_string();
+                        }
+                    } else if let Some(bid) = self.editing_bullet_id {
+                        if let Some(sec) = doc.body.sections.iter_mut().find(|s| s.id == section_id)
+                        {
+                            match (&mut sec.kind, entry_id) {
+                                (SectionKind::TimelineEntries { entries }, Some(eid)) => {
+                                    if let Some(entry) = entries.iter_mut().find(|e| e.id == eid)
+                                        && let Some(b) =
+                                            entry.bullets.iter_mut().find(|b| b.id == bid)
+                                    {
+                                        b.text = text;
+                                    }
+                                }
+                                (SectionKind::SimpleBulletList { items }, None) => {
+                                    if let Some(b) = items.iter_mut().find(|b| b.id == bid) {
+                                        b.text = text;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(outcome) =
+                            promote_bullet_to_section(&mut doc.body, section_id, entry_id, bid)
+                        {
+                            created_sec_id = outcome.created_section_id;
+                            notice = outcome.summary;
+                        }
                     }
                 }
-                _ => {}
             }
         }
 
+        if let Some(sec_id) = created_sec_id {
+            self.expanded_sections.insert(sec_id, true);
+        }
+        if let Some(eid) = created_entry_id {
+            self.expanded_entries.insert(eid, true);
+        }
+        self.interactive_pages_cache.borrow_mut().take();
+        self.prune_orphaned_proposals_for_active();
         self.persist_active_doc(cx);
         self.active_dialog = None;
-        self.notify(if is_new {
-            "Achievement added."
-        } else {
-            "Achievement updated."
-        });
+        self.notify(notice);
+    }
+
+    // -----------------------------------------------------------------------
+    // Hierarchy Level Conversions (Promote Point -> Header / Demote Header -> Point)
+    // -----------------------------------------------------------------------
+
+    fn finish_hierarchy_change(&mut self, outcome: HierarchyChangeOutcome, cx: &mut Context<Self>) {
+        if let Some(sec_id) = outcome.created_section_id {
+            self.expanded_sections.insert(sec_id, true);
+        }
+        if let Some(entry_id) = outcome.created_entry_id {
+            self.expanded_entries.insert(entry_id, true);
+        }
+        self.interactive_pages_cache.borrow_mut().take();
+        self.prune_orphaned_proposals_for_active();
+        self.persist_active_doc(cx);
+        self.notify(outcome.summary);
+    }
+
+    pub fn promote_bullet_level(
+        &mut self,
+        section_id: ItemId,
+        entry_id: Option<ItemId>,
+        bullet_id: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_preview_inline_edit(cx);
+        let outcome = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active_doc_id)
+            .and_then(|doc| match entry_id {
+                Some(eid) => promote_bullet_to_entry(&mut doc.body, section_id, eid, bullet_id),
+                None => promote_bullet_to_section(&mut doc.body, section_id, None, bullet_id),
+            });
+        if let Some(out) = outcome {
+            self.finish_hierarchy_change(out, cx);
+        }
+    }
+
+    pub fn promote_entry_level(
+        &mut self,
+        section_id: ItemId,
+        entry_id: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_preview_inline_edit(cx);
+        let outcome = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active_doc_id)
+            .and_then(|doc| promote_entry_to_section(&mut doc.body, section_id, entry_id));
+        if let Some(out) = outcome {
+            self.finish_hierarchy_change(out, cx);
+        }
+    }
+
+    pub fn promote_category_level(
+        &mut self,
+        section_id: ItemId,
+        category_id: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_preview_inline_edit(cx);
+        let outcome = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active_doc_id)
+            .and_then(|doc| promote_category_to_section(&mut doc.body, section_id, category_id));
+        if let Some(out) = outcome {
+            self.finish_hierarchy_change(out, cx);
+        }
+    }
+
+    pub fn demote_entry_level(
+        &mut self,
+        section_id: ItemId,
+        entry_id: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_preview_inline_edit(cx);
+        let outcome = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active_doc_id)
+            .and_then(|doc| demote_entry_to_bullet(&mut doc.body, section_id, entry_id));
+        if let Some(out) = outcome {
+            self.finish_hierarchy_change(out, cx);
+        }
+    }
+
+    pub fn demote_section_level(&mut self, section_id: ItemId, cx: &mut Context<Self>) {
+        self.commit_preview_inline_edit(cx);
+        let outcome = self
+            .documents
+            .iter_mut()
+            .find(|d| Some(d.id) == self.active_doc_id)
+            .and_then(|doc| demote_section(&mut doc.body, section_id));
+        if let Some(out) = outcome {
+            if matches!(self.active_dialog, Some(Dialog::RenameSection { .. })) {
+                self.active_dialog = None;
+            }
+            self.finish_hierarchy_change(out, cx);
+        }
     }
 
     pub fn delete_current_bullet(&mut self, cx: &mut Context<Self>) {

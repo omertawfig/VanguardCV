@@ -47,10 +47,14 @@ pub fn render_modal_overlay(
         Dialog::RenameSection { section_id } => {
             render_rename_section_modal(workspace, *section_id, theme, cx)
         }
-        Dialog::EditEntry { is_new, .. } => render_edit_entry_modal(workspace, *is_new, theme, cx),
-        Dialog::EditBullet { is_new, .. } => {
-            render_edit_bullet_modal(workspace, *is_new, theme, cx)
+        Dialog::EditEntry { section_id, is_new } => {
+            render_edit_entry_modal(workspace, *section_id, *is_new, theme, cx)
         }
+        Dialog::EditBullet {
+            section_id,
+            entry_id,
+            is_new,
+        } => render_edit_bullet_modal(workspace, *section_id, *entry_id, *is_new, theme, cx),
         Dialog::EditCategory { is_new, .. } => {
             render_edit_category_modal(workspace, *is_new, theme, cx)
         }

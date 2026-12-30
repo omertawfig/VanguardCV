@@ -18,7 +18,8 @@ use crate::ui::views::editor::render_ai_review_panels;
 use crate::ui::workspace::{
     DragAxis, EditorDragKind, EditorDragPayload, EmptyDragGhostView, InteractiveFlowItem,
     PreferredEditMode, PreviewEditTarget, PreviewMode, WorkspaceView, WorkspaceViewPage,
-    compute_interactive_paper_metrics,
+    compute_interactive_paper_metrics, demote_entry_target_label, demote_section_target_label,
+    promote_bullet_target_label,
 };
 
 pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
@@ -1535,6 +1536,7 @@ fn render_interactive_flow_item(
         ),
         InteractiveFlowItem::SectionHeader { section_id } => {
             let sec = doc.body.sections.iter().find(|s| s.id == section_id)?;
+            let demote_tip = demote_section_target_label(&doc.body, section_id);
             let drag_kind = EditorDragKind::Section { section_id };
             let is_dragging = pctx.is_section_dragging(section_id);
             let inner = div()
@@ -1545,7 +1547,7 @@ fn render_interactive_flow_item(
                 .when(is_dragging, |d| {
                     d.bg(pctx.paper_slot_active_bg).opacity(0.58)
                 })
-                .child(render_interactive_section_header(sec, pctx, cx));
+                .child(render_interactive_section_header(sec, demote_tip, pctx, cx));
             Some(wrap_paper_drag_slot(
                 workspace,
                 section_id,
@@ -1581,6 +1583,7 @@ fn render_interactive_flow_item(
                 return None;
             };
             let entry = entries.iter().find(|e| e.id == entry_id)?;
+            let demote_tip = demote_entry_target_label(&doc.body, section_id, entry_id);
             let drag_kind = EditorDragKind::TimelineEntry {
                 section_id,
                 entry_id,
@@ -1596,7 +1599,9 @@ fn render_interactive_flow_item(
                 .rounded(px(RADIUS_SM))
                 .when(is_dragging_self, |d| d.bg(pctx.paper_slot_active_bg))
                 .when(is_dimmed, |d| d.opacity(0.58))
-                .child(render_interactive_entry_header(section_id, entry, pctx, cx));
+                .child(render_interactive_entry_header(
+                    section_id, entry, demote_tip, pctx, cx,
+                ));
             Some(wrap_paper_drag_slot(
                 workspace,
                 entry_id,
@@ -2077,6 +2082,7 @@ fn render_interactive_header(
 
 fn render_interactive_section_header(
     sec: &CvSection,
+    demote_tip: Option<&'static str>,
     pctx: &PaperEditCtx,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -2168,6 +2174,18 @@ fn render_interactive_section_header(
                         .items_center()
                         .gap(px(4.0))
                         .when_some(section_add_chip, |el, chip| el.child(chip))
+                        .when_some(demote_tip, |el, tip| {
+                            el.child(render_paper_icon_chip(
+                                pctx,
+                                &format!("sec-demote-{sec_id}"),
+                                IconName::LevelDown,
+                                tip,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.demote_section_level(sec_id, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                        })
                         .child(render_paper_delete_chip(
                             pctx,
                             &format!("sec-del-{sec_id}"),
@@ -2274,6 +2292,7 @@ fn render_interactive_empty_prompt(
 fn render_interactive_entry_header(
     sec_id: uuid::Uuid,
     entry: &TimelineEntry,
+    demote_tip: Option<&'static str>,
     pctx: &PaperEditCtx,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -2393,6 +2412,28 @@ fn render_interactive_entry_header(
                 if is_current { "Current" } else { "Set current" },
                 cx.listener(move |this, _, _, cx| {
                     this.preview_toggle_entry_current(sec_id, entry_id, cx);
+                }),
+            ))
+        })
+        .child(render_paper_icon_chip(
+            pctx,
+            &format!("entry-up-{entry_id}"),
+            IconName::LevelUp,
+            "Promote entry to section header",
+            cx.listener(move |this, _, _, cx| {
+                this.promote_entry_level(sec_id, entry_id, cx);
+                cx.notify();
+            }),
+        ))
+        .when_some(demote_tip, |el, tip| {
+            el.child(render_paper_icon_chip(
+                pctx,
+                &format!("entry-down-{entry_id}"),
+                IconName::LevelDown,
+                tip,
+                cx.listener(move |this, _, _, cx| {
+                    this.demote_entry_level(sec_id, entry_id, cx);
+                    cx.notify();
                 }),
             ))
         })
@@ -2553,6 +2594,16 @@ fn render_interactive_bullet_row(
             is_rtl,
             cx,
         )))
+        .child(render_paper_icon_chip(
+            pctx,
+            &format!("bullet-up-{bullet_id}"),
+            IconName::LevelUp,
+            promote_bullet_target_label(entry_id),
+            cx.listener(move |this, _, _, cx| {
+                this.promote_bullet_level(sec_id, entry_id, bullet_id, cx);
+                cx.notify();
+            }),
+        ))
         .child(render_paper_delete_chip(
             pctx,
             &format!("bullet-del-{bullet_id}"),
@@ -2671,6 +2722,16 @@ fn render_interactive_category(
             is_rtl,
             cx,
         )))
+        .child(render_paper_icon_chip(
+            pctx,
+            &format!("cat-up-{cat_id}"),
+            IconName::LevelUp,
+            "Promote category to section header",
+            cx.listener(move |this, _, _, cx| {
+                this.promote_category_level(sec_id, cat_id, cx);
+                cx.notify();
+            }),
+        ))
         .child(render_paper_delete_chip(
             pctx,
             &format!("cat-del-{cat_id}"),
@@ -2966,6 +3027,39 @@ fn wrap_paper_drag_slot(
     } else {
         slot.child(inner)
     }
+}
+
+fn render_paper_icon_chip(
+    pctx: &PaperEditCtx,
+    key: &str,
+    icon: IconName,
+    tooltip: &'static str,
+    on_click: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let scale = pctx.scale;
+    let hover_bg = pctx.paper_action_hover_bg;
+    let active_bg = pctx.paper_action_active_bg;
+    div()
+        .id(el_id(format!("{}-{key}", pctx.id_scope)))
+        .cursor_pointer()
+        .flex_shrink_0()
+        .size(px((18.0 * scale).clamp(16.0, 20.0)))
+        .rounded(px(4.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(active_bg))
+        .tooltip(move |_window, cx| tooltip_view(tooltip, cx))
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            cx.stop_propagation();
+            on_click(ev, window, cx);
+        })
+        .child(render_icon(
+            icon,
+            (10.5 * scale).clamp(9.5, 11.5),
+            pctx.paper_delete_icon,
+        ))
 }
 
 fn render_paper_delete_chip(

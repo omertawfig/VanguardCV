@@ -3,11 +3,14 @@ use gpui::*;
 
 use crate::contracts::{AiEditScope, ItemId, SectionKind};
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, render_button, render_icon, render_input_box,
-    render_multiline_input_box, render_selectable_pill, render_toggle,
+    ButtonVariant, IconName, SegmentedOption, SegmentedSize, render_button, render_icon,
+    render_input_box, render_multiline_input_box, render_segmented_switch, render_selectable_pill,
+    render_toggle,
 };
 use crate::ui::theme::Theme;
-use crate::ui::workspace::WorkspaceView;
+use crate::ui::workspace::{
+    ItemHierarchyLevel, WorkspaceView, demote_entry_target_label, demote_section_target_label,
+};
 
 use super::modal_frame;
 
@@ -95,6 +98,9 @@ pub(super) fn render_rename_section_modal(
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let is_rtl = workspace.active_doc_is_rtl();
+    let demote_tip = workspace
+        .active_document()
+        .and_then(|d| demote_section_target_label(&d.body, section_id));
     let body = div()
         .flex()
         .flex_col()
@@ -112,11 +118,48 @@ pub(super) fn render_rename_section_modal(
                     cx,
                 )),
         )
+        .when_some(demote_tip, |el, tip| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(theme.input)
+                    .border_1()
+                    .border_color(theme.border_soft)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .text_size(px(12.0))
+                            .text_color(theme.secondary)
+                            .child("Lower this section into the section above it without losing its items."),
+                    )
+                    .child(render_button(
+                        "demote-sec-modal-btn",
+                        tip,
+                        Some(IconName::LevelDown),
+                        ButtonVariant::Secondary,
+                        false,
+                        theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.demote_section_level(section_id, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+        })
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
                 .pt(px(10.0))
                 .child(render_button(
                     "del-sec-modal-btn",
@@ -180,16 +223,64 @@ pub(super) fn render_rename_section_modal(
 
 pub(super) fn render_edit_entry_modal(
     workspace: &WorkspaceView,
+    section_id: ItemId,
     is_new: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let is_rtl = workspace.active_doc_is_rtl();
+    let level = workspace.entry_dialog_level;
+    let can_be_bullet = workspace
+        .active_document()
+        .map(|doc| {
+            if is_new {
+                doc.body
+                    .sections
+                    .iter()
+                    .find(|s| s.id == section_id)
+                    .is_some_and(|sec| {
+                        matches!(&sec.kind, SectionKind::TimelineEntries { entries } if !entries.is_empty())
+                    })
+            } else {
+                workspace
+                    .editing_entry_id
+                    .and_then(|eid| demote_entry_target_label(&doc.body, section_id, eid))
+                    .is_some()
+            }
+        })
+        .unwrap_or(false);
+
+    let mut level_options = vec![
+        SegmentedOption::new(
+            "entry-level-entry",
+            "Entry header",
+            ItemHierarchyLevel::EntryHeader,
+        ),
+        SegmentedOption::new(
+            "entry-level-section",
+            "Section header",
+            ItemHierarchyLevel::SectionHeader,
+        ),
+    ];
+    if can_be_bullet {
+        level_options.push(SegmentedOption::new(
+            "entry-level-bullet",
+            "Bullet point",
+            ItemHierarchyLevel::BulletPoint,
+        ));
+    }
+
     let current_hint = if is_rtl {
         "Current role (renders '(حالياً)' in PDF)"
     } else {
         "Current role (renders '(Currently)' in PDF)"
     };
+    let save_label = match level {
+        ItemHierarchyLevel::EntryHeader => "Save entry",
+        ItemHierarchyLevel::SectionHeader => "Save as section header",
+        ItemHierarchyLevel::BulletPoint => "Save as bullet point",
+    };
+
     let body = div()
         .flex()
         .flex_col()
@@ -198,8 +289,34 @@ pub(super) fn render_edit_entry_modal(
             div()
                 .flex()
                 .flex_col()
+                .gap(px(6.0))
+                .child(render_field_label("Item level", is_rtl, theme))
+                .child(render_segmented_switch(
+                    level_options,
+                    level,
+                    SegmentedSize::LargeEqual,
+                    theme,
+                    cx,
+                    |this, next_level, _, cx| {
+                        this.entry_dialog_level = next_level;
+                        cx.notify();
+                    },
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
                 .gap(px(4.0))
-                .child(render_field_label("Organization", is_rtl, theme))
+                .child(render_field_label(
+                    match level {
+                        ItemHierarchyLevel::SectionHeader => "Section title",
+                        ItemHierarchyLevel::BulletPoint => "Main text / Organization",
+                        ItemHierarchyLevel::EntryHeader => "Organization",
+                    },
+                    is_rtl,
+                    theme,
+                ))
                 .child(render_input_box(
                     workspace.entry_org_input.clone(),
                     34.0,
@@ -295,6 +412,8 @@ pub(super) fn render_edit_entry_modal(
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
                 .pt(px(10.0))
                 .child(div().when(!is_new, |el| {
                     el.child(render_button(
@@ -329,7 +448,7 @@ pub(super) fn render_edit_entry_modal(
                         ))
                         .child(render_button(
                             "save-entry-btn",
-                            "Save entry",
+                            save_label,
                             Some(IconName::Check),
                             ButtonVariant::Primary,
                             false,
@@ -355,11 +474,60 @@ pub(super) fn render_edit_entry_modal(
 
 pub(super) fn render_edit_bullet_modal(
     workspace: &WorkspaceView,
+    _section_id: ItemId,
+    entry_id: Option<ItemId>,
     is_new: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
     let is_rtl = workspace.active_doc_is_rtl();
+    let level = workspace.bullet_dialog_level;
+    let in_timeline = entry_id.is_some();
+
+    let mut level_options = vec![SegmentedOption::new(
+        "bullet-level-point",
+        "Bullet point",
+        ItemHierarchyLevel::BulletPoint,
+    )];
+    if in_timeline {
+        level_options.push(SegmentedOption::new(
+            "bullet-level-entry",
+            "Entry header",
+            ItemHierarchyLevel::EntryHeader,
+        ));
+    }
+    level_options.push(SegmentedOption::new(
+        "bullet-level-section",
+        "Section header",
+        ItemHierarchyLevel::SectionHeader,
+    ));
+
+    let field_label = match level {
+        ItemHierarchyLevel::BulletPoint => "Achievement",
+        ItemHierarchyLevel::EntryHeader => "Entry header",
+        ItemHierarchyLevel::SectionHeader => "Section title",
+    };
+    let save_label = match level {
+        ItemHierarchyLevel::BulletPoint => "Save achievement",
+        ItemHierarchyLevel::EntryHeader => "Save as entry header",
+        ItemHierarchyLevel::SectionHeader => "Save as section header",
+    };
+    let level_hint = match (is_new, level) {
+        (false, ItemHierarchyLevel::EntryHeader) => Some(
+            "Promotes this point to a new entry header below; any points after it move under the new entry.",
+        ),
+        (false, ItemHierarchyLevel::SectionHeader) => {
+            Some("Promotes this point to a new section header below this section.")
+        }
+        (true, ItemHierarchyLevel::EntryHeader) => {
+            Some("Creates a new entry header right below the current entry.")
+        }
+        (true, ItemHierarchyLevel::SectionHeader) => {
+            Some("Creates a new top-level section header below this section.")
+        }
+        _ => None,
+    };
+
     let body = div()
         .flex()
         .flex_col()
@@ -368,8 +536,36 @@ pub(super) fn render_edit_bullet_modal(
             div()
                 .flex()
                 .flex_col()
+                .gap(px(6.0))
+                .child(render_field_label("Item level", is_rtl, theme))
+                .child(render_segmented_switch(
+                    level_options,
+                    level,
+                    SegmentedSize::LargeEqual,
+                    theme,
+                    cx,
+                    |this, next_level, _, cx| {
+                        this.bullet_dialog_level = next_level;
+                        cx.notify();
+                    },
+                ))
+                .when_some(level_hint, |el, hint| {
+                    el.child(
+                        div()
+                            .when(is_rtl, |d| d.text_right())
+                            .text_size(px(11.0))
+                            .line_height(px(16.0))
+                            .text_color(theme.muted)
+                            .child(hint),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
                 .gap(px(4.0))
-                .child(render_field_label("Achievement", is_rtl, theme))
+                .child(render_field_label(field_label, is_rtl, theme))
                 .child(render_multiline_input_box(
                     workspace.bullet_text_input.clone(),
                     140.0,
@@ -382,6 +578,8 @@ pub(super) fn render_edit_bullet_modal(
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
                 .pt(px(10.0))
                 .child(div().when(!is_new, |el| {
                     el.child(render_button(
@@ -416,7 +614,7 @@ pub(super) fn render_edit_bullet_modal(
                         ))
                         .child(render_button(
                             "save-bullet-btn",
-                            "Save achievement",
+                            save_label,
                             Some(IconName::Check),
                             ButtonVariant::Primary,
                             false,
