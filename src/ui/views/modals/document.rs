@@ -2,13 +2,15 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::ai::cv_builder::{MAX_CRAFT_IMAGES, format_attachment_size};
+use crate::ai::cv_translator::TranslateDestination;
 use crate::contracts::{AiProviderKind, CvDocument, CvLanguage, DocumentId};
 use crate::db::lineage_diff::{ChangeKind, DiffSpanKind};
 use crate::pdf::exporter;
 use crate::ui::components::ui::{
-    ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
+    BadgeShape, ButtonVariant, IconName, SegmentedOption, SegmentedSize, el_id, render_button,
     render_empty_state, render_icon, render_icon_button, render_input_box,
-    render_multiline_input_box, render_segmented_switch_with_disabled, render_selectable_pill,
+    render_multiline_input_box, render_pill_badge, render_segmented_switch_with_disabled,
+    render_selectable_pill,
 };
 use crate::ui::theme::{RADIUS_MD, RADIUS_SM, TEXT_MD, TEXT_SM, Theme};
 use crate::ui::workspace::{ExportFormat, NewMasterMode, WorkspaceView, WorkspaceViewPage};
@@ -646,6 +648,524 @@ pub(super) fn render_new_master_modal(
         "Create a master CV",
         Some(modal_desc),
         is_ai_mode,
+        theme,
+        cx,
+        body,
+    )
+}
+
+pub(super) fn render_translate_cv_modal(
+    workspace: &WorkspaceView,
+    source_doc_id: DocumentId,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let Some(source_doc) = workspace.find_document(source_doc_id) else {
+        return modal_frame(
+            workspace,
+            "Translate CV with AI",
+            None,
+            false,
+            theme,
+            cx,
+            render_empty_state(
+                IconName::Languages,
+                "Source CV unavailable",
+                "Select a CV from your library and try again.",
+                theme,
+            ),
+        );
+    };
+
+    let source_title = source_doc.title.clone();
+    let source_lang = source_doc.body.language;
+    let source_sections = source_doc.body.sections.len();
+    let parent_title = source_doc
+        .parent_id
+        .and_then(|pid| workspace.find_document(pid))
+        .map(|p| p.title.clone());
+    let target_lang = workspace.translate_target_language;
+    let destination = workspace.translate_destination;
+    let is_loading = workspace.translate_loading;
+    let ai_configured = workspace.is_ai_configured();
+    let provider_name = workspace.active_provider_name();
+    let model_label = workspace.active_model_display_name();
+    let translate_error = workspace.translate_error.clone();
+
+    let destination_hint = match destination {
+        TranslateDestination::Variation => {
+            if let Some(parent) = parent_title {
+                format!(
+                    "Saves as a linked variation under \"{parent}\" with your original CV untouched."
+                )
+            } else {
+                format!(
+                    "Saves as a linked variation under \"{source_title}\" so your original master CV stays unchanged."
+                )
+            }
+        }
+        TranslateDestination::NewMaster => format!(
+            "Saves as a standalone {} master CV that you can edit independently or branch future variations from.",
+            target_lang.display_name()
+        ),
+    };
+
+    let primary_cta_label = if is_loading {
+        "Translating CV…"
+    } else {
+        match destination {
+            TranslateDestination::Variation => "Translate as variation",
+            TranslateDestination::NewMaster => "Translate as master CV",
+        }
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        // Source -> Target summary strip
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .overflow_hidden()
+                        .child(render_icon(IconName::File, 15.0, theme.accent_icon))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(source_title),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(render_pill_badge(
+                            source_lang.display_name(),
+                            BadgeShape::Tag,
+                            theme.surface,
+                            theme.secondary,
+                            theme.border,
+                        ))
+                        .child(render_icon(IconName::Arrow, 12.0, theme.muted))
+                        .child(render_pill_badge(
+                            target_lang.display_name(),
+                            BadgeShape::Tag,
+                            theme.accent_soft,
+                            theme.accent_text,
+                            theme.accent_border,
+                        )),
+                ),
+        )
+        // Target language switch
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.secondary)
+                        .child("Target language & template"),
+                )
+                .child(render_segmented_switch_with_disabled(
+                    [
+                        SegmentedOption::new(
+                            "translate-lang-en",
+                            "English · Classic Serif",
+                            CvLanguage::English,
+                        ),
+                        SegmentedOption::new(
+                            "translate-lang-ar",
+                            "العربية · Classic RTL",
+                            CvLanguage::Arabic,
+                        ),
+                    ],
+                    target_lang,
+                    SegmentedSize::LargeEqual,
+                    is_loading,
+                    theme,
+                    cx,
+                    |this, lang, _, cx| {
+                        this.set_translate_target_language(lang, cx);
+                        cx.notify();
+                    },
+                )),
+        )
+        // Destination switch: Variation vs New Master CV
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.secondary)
+                        .child("Save translated CV as"),
+                )
+                .child(render_segmented_switch_with_disabled(
+                    [
+                        SegmentedOption::new(
+                            "translate-dest-variation",
+                            "Variation",
+                            TranslateDestination::Variation,
+                        ),
+                        SegmentedOption::new(
+                            "translate-dest-master",
+                            "New master CV",
+                            TranslateDestination::NewMaster,
+                        ),
+                    ],
+                    destination,
+                    SegmentedSize::LargeEqual,
+                    is_loading,
+                    theme,
+                    cx,
+                    |this, dest, _, cx| {
+                        this.set_translate_destination(dest);
+                        cx.notify();
+                    },
+                ))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .line_height(px(16.0))
+                        .text_color(theme.muted)
+                        .child(destination_hint),
+                ),
+        )
+        // Translated CV name
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.secondary)
+                                .child("New CV title"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.muted)
+                                .child("Optional"),
+                        ),
+                )
+                .child(render_input_box(
+                    workspace.translate_title_input.clone(),
+                    36.0,
+                    theme,
+                    cx,
+                )),
+        )
+        // Optional translation style note
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.secondary)
+                                .child("Translation instructions"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.muted)
+                                .child("Optional"),
+                        ),
+                )
+                .child(render_input_box(
+                    workspace.translate_notes_input.clone(),
+                    36.0,
+                    theme,
+                    cx,
+                )),
+        )
+        // AI provider readiness strip
+        .child(if ai_configured {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.input)
+                .border_1()
+                .border_color(theme.border_soft)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(render_icon(IconName::Sparkles, 14.0, theme.accent_icon))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.0))
+                                .text_color(theme.secondary)
+                                .truncate()
+                                .child(format!("Using {provider_name} · {model_label}")),
+                        ),
+                )
+                .child(render_button(
+                    "translate-ai-settings-btn",
+                    "Settings",
+                    Some(IconName::Settings),
+                    ButtonVariant::Ghost,
+                    is_loading,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_dialog();
+                        this.navigate_to(WorkspaceViewPage::Settings, cx);
+                        cx.notify();
+                    }),
+                ))
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.del_bg)
+                .border_1()
+                .border_color(theme.accent_border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(theme.del_text)
+                        .child("Connect ChatGPT or add a Google Gemini API key in Settings to translate CVs with AI."),
+                )
+                .child(render_button(
+                    "translate-open-settings-btn",
+                    "Open Settings",
+                    Some(IconName::Settings),
+                    ButtonVariant::Secondary,
+                    false,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_dialog();
+                        this.navigate_to(WorkspaceViewPage::Settings, cx);
+                        cx.notify();
+                    }),
+                ))
+        })
+        // Live progress banner while translating
+        .when(is_loading, |el| {
+            el.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(theme.accent_border)
+                    .child(render_icon(IconName::Languages, 15.0, theme.accent_icon))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_text)
+                            .child(format!(
+                                "Translating {source_sections} {} to {} with {provider_name} ({model_label})…",
+                                if source_sections == 1 {
+                                    "section"
+                                } else {
+                                    "sections"
+                                },
+                                target_lang.display_name()
+                            )),
+                    ),
+            )
+        })
+        // Inline recoverable error banner
+        .when_some(translate_error, |el, err_msg| {
+            let show_settings_cta = crate::ai::is_ai_limit_error(&err_msg)
+                || err_msg.contains("Settings")
+                || err_msg.contains("reauthorize");
+            el.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(RADIUS_MD))
+                    .bg(theme.del_bg)
+                    .border_1()
+                    .border_color(theme.accent_border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.del_text)
+                            .child(err_msg),
+                    )
+                    .when(show_settings_cta, |row| {
+                        row.child(render_button(
+                            "translate-error-settings-btn",
+                            "Open Settings",
+                            Some(IconName::Settings),
+                            ButtonVariant::Secondary,
+                            false,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_dialog();
+                                this.navigate_to(WorkspaceViewPage::Settings, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            )
+        })
+        // Zero-Trust privacy disclosure
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .p(px(12.0))
+                .rounded(px(RADIUS_MD))
+                .bg(theme.input)
+                .child(div().flex_shrink_0().pt(px(1.5)).child(render_icon(
+                    IconName::Shield,
+                    16.0,
+                    theme.accent_icon,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(theme.secondary)
+                        .child("Your personal contact details stay strictly local and are copied directly onto the translated CV. Any stray PII in the CV body is scrubbed before sending to AI."),
+                ),
+        )
+        // Footer buttons
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .flex_wrap()
+                .gap(px(8.0))
+                .pt(px(6.0))
+                .child(render_button(
+                    "cancel-translate-cv-btn",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_dialog();
+                        cx.notify();
+                    }),
+                ))
+                .child(render_button(
+                    "submit-translate-cv-btn",
+                    primary_cta_label,
+                    Some(if is_loading {
+                        IconName::Refresh
+                    } else {
+                        IconName::Languages
+                    }),
+                    ButtonVariant::Primary,
+                    is_loading || !ai_configured || source_sections == 0,
+                    theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.submit_translate_cv_dialog(cx);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    modal_frame(
+        workspace,
+        "Translate CV with AI",
+        Some("Translate every section between English and Arabic while keeping structure and dates intact."),
+        true,
         theme,
         cx,
         body,

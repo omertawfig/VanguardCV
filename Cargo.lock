@@ -7926,7 +7926,7 @@ dependencies = [
 
 [[package]]
 name = "vanguard-cv"
-version = "0.0.8"
+version = "0.0.9"
 dependencies = [
  "aho-corasick",
  "anyhow",

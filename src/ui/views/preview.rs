@@ -301,6 +301,18 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 cx.notify();
                             }),
                         ))
+                        .child(render_button(
+                            "preview-translate-cv-btn",
+                            "Translate",
+                            Some(IconName::Languages),
+                            ButtonVariant::Secondary,
+                            ai_running || workspace.translate_loading,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_translate_cv_dialog(cx);
+                                cx.notify();
+                            }),
+                        ))
                         .when(is_pdf_only && is_child, |el| {
                             el.child(render_button(
                                 "preview-run-ai-tailor-btn",

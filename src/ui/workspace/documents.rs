@@ -743,6 +743,9 @@ impl WorkspaceView {
         if matches!(self.active_dialog, Some(Dialog::NewMaster)) {
             self.reset_master_craft_state();
         }
+        if matches!(self.active_dialog, Some(Dialog::TranslateCv { .. })) {
+            self.reset_translate_state();
+        }
         self.active_dialog = None;
     }
 
@@ -752,6 +755,12 @@ impl WorkspaceView {
         self.master_craft_error = None;
         self.master_prompt_attachments.clear();
         self.master_prompt_has_text = false;
+    }
+
+    pub fn reset_translate_state(&mut self) {
+        self.translate_generation = self.translate_generation.wrapping_add(1);
+        self.translate_loading = false;
+        self.translate_error = None;
     }
 
     pub fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -1206,5 +1215,306 @@ impl WorkspaceView {
                 self.notify_error(format!("Failed to create Master CV: {err}"));
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Full-CV AI Translation (English <-> Arabic -> Variation or New Master)
+    // -----------------------------------------------------------------------
+
+    pub fn set_translate_inputs_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
+        self.translate_title_input.update(cx, |input, cx| {
+            input.set_read_only(read_only, cx);
+            cx.notify();
+        });
+        self.translate_notes_input.update(cx, |input, cx| {
+            input.set_read_only(read_only, cx);
+            cx.notify();
+        });
+    }
+
+    pub fn open_translate_cv_dialog(&mut self, cx: &mut Context<Self>) {
+        use crate::ai::cv_translator::default_translated_title;
+
+        self.commit_preview_inline_edit(cx);
+        let Some((source_doc_id, source_title, source_lang)) = self
+            .active_document()
+            .map(|d| (d.id, d.title.clone(), d.body.language))
+        else {
+            self.notify_error("Open a CV first to translate it.");
+            return;
+        };
+
+        let target_lang = match source_lang {
+            CvLanguage::English => CvLanguage::Arabic,
+            CvLanguage::Arabic => CvLanguage::English,
+        };
+        let is_rtl = target_lang.is_rtl();
+        let suggested_title = default_translated_title(&source_title, target_lang);
+
+        self.reset_translate_state();
+        self.translate_target_language = target_lang;
+        self.translate_destination = TranslateDestination::Variation;
+        self.translate_title_input.update(cx, |input, cx| {
+            input.set_read_only(false, cx);
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::translate_title(is_rtl));
+            input.set_value(suggested_title);
+            cx.notify();
+        });
+        self.translate_notes_input.update(cx, |input, cx| {
+            input.set_read_only(false, cx);
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::translate_notes(is_rtl));
+            input.set_value("");
+            cx.notify();
+        });
+        if self.available_models.is_empty() && !self.models_loading && self.is_ai_configured() {
+            self.fetch_available_models(false, cx);
+        }
+        self.active_dialog = Some(Dialog::TranslateCv { source_doc_id });
+    }
+
+    pub fn set_translate_target_language(&mut self, language: CvLanguage, cx: &mut Context<Self>) {
+        use crate::ai::cv_translator::default_translated_title;
+
+        if self.translate_loading || self.translate_target_language == language {
+            return;
+        }
+        let prev_lang = self.translate_target_language;
+        self.translate_target_language = language;
+        self.translate_error = None;
+
+        let is_rtl = language.is_rtl();
+        let source_title = match self.active_dialog {
+            Some(Dialog::TranslateCv { source_doc_id }) => self
+                .find_document(source_doc_id)
+                .map(|d| d.title.clone()),
+            _ => None,
+        };
+        let current_title = self.translate_title_input.read(cx).text().trim().to_string();
+        let should_refresh_default = source_title.as_deref().is_some_and(|src| {
+            current_title.is_empty() || current_title == default_translated_title(src, prev_lang)
+        });
+
+        self.translate_title_input.update(cx, |input, cx| {
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::translate_title(is_rtl));
+            if should_refresh_default
+                && let Some(src) = source_title.as_deref()
+            {
+                input.set_value(default_translated_title(src, language));
+            }
+            cx.notify();
+        });
+        self.translate_notes_input.update(cx, |input, cx| {
+            input.set_rtl(is_rtl);
+            input.set_placeholder(placeholders::translate_notes(is_rtl));
+            cx.notify();
+        });
+    }
+
+    pub fn set_translate_destination(&mut self, dest: TranslateDestination) {
+        if self.translate_loading {
+            return;
+        }
+        self.translate_destination = dest;
+        self.translate_error = None;
+    }
+
+    pub fn submit_translate_cv_dialog(&mut self, cx: &mut Context<Self>) {
+        use crate::ai::cv_translator::{
+            apply_translated_body_to_branched_child, default_translated_title, rekey_body_fresh,
+            translate_cv_with_ai,
+        };
+
+        if self.translate_loading {
+            return;
+        }
+        let Some(Dialog::TranslateCv { source_doc_id }) = self.active_dialog else {
+            return;
+        };
+        if !self.is_ai_configured() {
+            self.translate_error = Some(
+                "No AI provider is connected. Sign in with ChatGPT or add a Google Gemini API key in Settings."
+                    .to_string(),
+            );
+            return;
+        }
+        let Some(source_doc) = self.find_document(source_doc_id).cloned() else {
+            self.translate_error = Some("Source CV is no longer available.".to_string());
+            return;
+        };
+        if source_doc.body.sections.is_empty() {
+            self.translate_error = Some("Add at least one section before translating this CV.".to_string());
+            return;
+        }
+
+        self.commit_preview_inline_edit(cx);
+        self.flush_pending_now();
+
+        let title_input = self.translate_title_input.read(cx).text().trim().to_string();
+        let extra_notes = self.translate_notes_input.read(cx).text().trim().to_string();
+        let target_language = self.translate_target_language;
+        let destination = self.translate_destination;
+
+        self.translate_loading = true;
+        self.set_translate_inputs_read_only(true, cx);
+        self.translate_error = None;
+        self.translate_generation = self.translate_generation.wrapping_add(1);
+        let generation = self.translate_generation;
+
+        let ai = self.services.ai.clone();
+        let privacy = self.services.privacy.clone();
+        let source_for_task = source_doc.clone();
+        let notes_opt = (!extra_notes.is_empty()).then_some(extra_notes);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::runtime::handle().spawn(async move {
+            let outcome = translate_cv_with_ai(
+                ai.as_ref(),
+                privacy.as_ref(),
+                &source_for_task,
+                target_language,
+                notes_opt.as_deref(),
+            )
+            .await;
+            let _ = tx.send(outcome);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(outcome) = rx.await else {
+                let _ = this.update(cx, |view, cx| {
+                    if view.translate_generation == generation {
+                        view.translate_loading = false;
+                        view.set_translate_inputs_read_only(false, cx);
+                        view.translate_error = Some(
+                            "CV translation task stopped unexpectedly. Please try again."
+                                .to_string(),
+                        );
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                if view.translate_generation != generation
+                    || !matches!(view.active_dialog, Some(Dialog::TranslateCv { .. }))
+                {
+                    return;
+                }
+                view.translate_loading = false;
+                view.set_translate_inputs_read_only(false, cx);
+
+                match outcome {
+                    Ok(translated) => {
+                        let final_title = if !title_input.is_empty() {
+                            title_input
+                        } else if let Some(ai_title) = translated.translated_title {
+                            ai_title
+                        } else {
+                            default_translated_title(&source_doc.title, target_language)
+                        };
+
+                        let mut local_pii = source_doc.pii_header.clone();
+                        if let Some(headline) = translated.translated_headline {
+                            local_pii.headline_job_title = Some(headline);
+                        }
+
+                        let save_result: anyhow::Result<CvDocument> = match destination {
+                            TranslateDestination::NewMaster => {
+                                let detached_body = rekey_body_fresh(&translated.body, false);
+                                view.services.repository.create_root(
+                                    &final_title,
+                                    local_pii,
+                                    detached_body,
+                                )
+                            }
+                            TranslateDestination::Variation => {
+                                let root_id = source_doc.parent_id.unwrap_or(source_doc.id);
+                                let mut job_ctx =
+                                    source_doc.job_context.clone().unwrap_or_default();
+                                if job_ctx.target_role.trim().is_empty()
+                                    && job_ctx.company_name.trim().is_empty()
+                                {
+                                    job_ctx.target_role =
+                                        format!("{} translation", target_language.display_name());
+                                }
+                                view.services
+                                    .repository
+                                    .branch_sub_variation(root_id, &final_title, job_ctx)
+                                    .and_then(|mut child| {
+                                        if source_doc.is_root() {
+                                            apply_translated_body_to_branched_child(
+                                                &mut child.body,
+                                                &translated.body,
+                                            );
+                                        } else {
+                                            child.body = rekey_body_fresh(&translated.body, true);
+                                        }
+                                        child.pii_header = local_pii;
+                                        child.updated_at = Utc::now();
+                                        view.services.repository.save(&child)?;
+                                        Ok(child)
+                                    })
+                            }
+                        };
+
+                        match save_result {
+                            Ok(new_doc) => {
+                                let new_doc_id = new_doc.id;
+                                for sec in &new_doc.body.sections {
+                                    view.expanded_sections.insert(sec.id, true);
+                                    if let SectionKind::TimelineEntries { entries } = &sec.kind {
+                                        for entry in entries {
+                                            view.expanded_entries.insert(entry.id, true);
+                                        }
+                                    }
+                                }
+                                view.documents.push(new_doc);
+                                view.active_doc_id = Some(new_doc_id);
+                                view.preview_mode = view.preferred_edit_mode.default_preview_mode();
+                                view.split_preview_open = true;
+                                view.sync_editor_input_rtl(target_language.is_rtl(), cx);
+                                let target_view = view.primary_cv_view();
+                                view.current_view = target_view;
+                                view.mark_document_open(new_doc_id, target_view);
+                                view.reset_translate_state();
+                                view.active_dialog = None;
+                                view.interactive_pages_cache.borrow_mut().take();
+                                view.refresh_snapshots();
+                                view.trigger_pdf_preview_render(cx);
+
+                                let kind_label = match destination {
+                                    TranslateDestination::Variation => "variation",
+                                    TranslateDestination::NewMaster => "master CV",
+                                };
+                                let pii_note = if translated.text_redactions > 0 {
+                                    format!(
+                                        " ({} stray PII item(s) scrubbed before AI translation)",
+                                        translated.text_redactions
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                view.notify(format!(
+                                    "Translated to {} and saved as {kind_label} \"{final_title}\"{pii_note}.",
+                                    target_language.display_name(),
+                                ));
+                            }
+                            Err(err) => {
+                                view.translate_error =
+                                    Some(format!("Could not save translated CV: {err}"));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        view.translate_error = Some(format!("{err:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

@@ -205,3 +205,19 @@ pub fn ai_variation_title(is_rtl: bool) -> &'static str {
         "Optional variation name (leave blank to auto-name)"
     }
 }
+
+pub fn translate_title(is_rtl: bool) -> &'static str {
+    if is_rtl {
+        "اتركه فارغاً لترجمة اسم السيرة الذاتية تلقائياً"
+    } else {
+        "Leave blank to auto-translate the CV title"
+    }
+}
+
+pub fn translate_notes(is_rtl: bool) -> &'static str {
+    if is_rtl {
+        "اختياري: مثال: أبقِ المصطلحات التقنية بالإنجليزية، أو استخدم أسلوباً رسمياً…"
+    } else {
+        "Optional: e.g., Keep technical acronyms in English, or use formal executive tone…"
+    }
+}

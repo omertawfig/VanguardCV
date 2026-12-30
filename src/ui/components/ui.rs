@@ -77,6 +77,7 @@ pub enum IconName {
     Image,
     LevelUp,
     LevelDown,
+    Languages,
 }
 
 impl IconName {
@@ -122,6 +123,7 @@ impl IconName {
             IconName::Image => "icons/image.svg",
             IconName::LevelUp => "icons/level_up.svg",
             IconName::LevelDown => "icons/level_down.svg",
+            IconName::Languages => "icons/languages.svg",
         }
     }
 }

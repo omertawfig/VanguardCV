@@ -841,6 +841,17 @@ impl WorkspaceView {
             i.set_value("");
             cx.notify();
         });
+        self.translate_target_language = CvLanguage::Arabic;
+        self.translate_destination = TranslateDestination::Variation;
+        self.reset_translate_state();
+        self.translate_title_input.update(cx, |i, cx| {
+            i.set_value("");
+            cx.notify();
+        });
+        self.translate_notes_input.update(cx, |i, cx| {
+            i.set_value("");
+            cx.notify();
+        });
 
         // Reset theme, edit mode & search inputs.
         self.library_query.clear();

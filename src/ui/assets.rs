@@ -217,6 +217,11 @@ impl AssetSource for VanguardAssets {
                 r#"<path d="m3 8 4 4-4 4" /><path d="M21 6H11M21 12H11M21 18H11" />"#,
                 r#"</svg>"#
             )),
+            "icons/languages.svg" => Some(concat!(
+                r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">"#,
+                r#"<path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6" />"#,
+                r#"</svg>"#
+            )),
             _ => None,
         };
 
@@ -266,6 +271,7 @@ impl AssetSource for VanguardAssets {
             "icons/image.svg".into(),
             "icons/level_up.svg".into(),
             "icons/level_down.svg".into(),
+            "icons/languages.svg".into(),
         ])
     }
 }

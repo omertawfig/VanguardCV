@@ -19,7 +19,7 @@ use self::content::{
 use self::document::{
     render_compare_modal, render_confirm_delete_cv_modal, render_confirm_reset_app_modal,
     render_export_modal, render_new_master_modal, render_new_variation_modal, render_promote_modal,
-    render_rename_modal,
+    render_rename_modal, render_translate_cv_modal,
 };
 use self::privacy::{
     render_edit_contact_modal, render_edit_custom_field_modal, render_edit_social_modal,
@@ -82,6 +82,9 @@ pub fn render_modal_overlay(
             bullet_id,
         } => render_rewrite_bullet_modal(workspace, *section_id, *bullet_id, theme, cx),
         Dialog::AiPromptEdit { scope } => render_ai_prompt_edit_modal(workspace, scope, theme, cx),
+        Dialog::TranslateCv { source_doc_id } => {
+            render_translate_cv_modal(workspace, *source_doc_id, theme, cx)
+        }
     };
 
     Some(

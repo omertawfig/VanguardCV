@@ -10,6 +10,7 @@ use crate::contracts::{AiEditScope, AiProposal, ItemId, SanitizedCvBody, Section
 
 pub mod chatgpt;
 pub mod cv_builder;
+pub mod cv_translator;
 pub mod gemini;
 pub mod provider;
 pub mod skill_registry;

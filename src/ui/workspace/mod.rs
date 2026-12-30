@@ -23,6 +23,7 @@ use image::Frame;
 use tokio::sync::mpsc::unbounded_channel;
 use uuid::Uuid;
 
+use crate::ai::cv_translator::TranslateDestination;
 use crate::contracts::{
     AiConfig, AiEditScope, AiEvent, AiProposal, AiProviderKind, AtsScore, BulletItem,
     CHATGPT_API_BASE_URL, CHATGPT_USAGE_SETTINGS_URL, ChatGptAuthStatus, ContactFieldKey,
@@ -191,6 +192,9 @@ pub enum Dialog {
     },
     AiPromptEdit {
         scope: AiEditScope,
+    },
+    TranslateCv {
+        source_doc_id: DocumentId,
     },
 }
 
@@ -677,6 +681,13 @@ pub struct WorkspaceView {
     pub master_craft_loading: bool,
     pub master_craft_error: Option<String>,
     pub master_craft_generation: u64,
+    pub translate_target_language: CvLanguage,
+    pub translate_destination: TranslateDestination,
+    pub translate_title_input: Entity<TextInput>,
+    pub translate_notes_input: Entity<TextInput>,
+    pub translate_loading: bool,
+    pub translate_error: Option<String>,
+    pub translate_generation: u64,
     pub variation_company_input: Entity<TextInput>,
     pub variation_role_input: Entity<TextInput>,
     pub variation_jd_input: Entity<TextInput>,
@@ -782,6 +793,7 @@ pub struct WorkspaceView {
     pub _preview_inline_sub: Subscription,
     pub _master_title_sub: Subscription,
     pub _master_prompt_sub: Subscription,
+    pub _translate_title_sub: Subscription,
     pub _app_quit_sub: Subscription,
 }
 
@@ -834,6 +846,10 @@ impl WorkspaceView {
                 .with_multiline(true)
                 .with_placeholder(placeholders::master_craft_prompt(false))
         });
+        let translate_title_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder(placeholders::translate_title(false)));
+        let translate_notes_input =
+            cx.new(|cx| TextInput::new(cx).with_placeholder(placeholders::translate_notes(false)));
         let import_title_input =
             cx.new(|cx| TextInput::new(cx).with_placeholder("Imported Master CV title"));
         let variation_company_input =
@@ -1024,6 +1040,19 @@ impl WorkspaceView {
                 }
             },
         );
+        let _translate_title_sub = cx.subscribe(
+            &translate_title_input,
+            |this, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Submit)
+                    && matches!(this.active_dialog, Some(Dialog::TranslateCv { .. }))
+                    && !this.translate_loading
+                    && this.is_ai_configured()
+                {
+                    this.submit_translate_cv_dialog(cx);
+                    cx.notify();
+                }
+            },
+        );
         let _app_quit_sub = cx.on_app_quit(|this, cx| {
             this.prepare_for_app_close(cx);
             async {}
@@ -1127,6 +1156,13 @@ impl WorkspaceView {
             master_craft_loading: false,
             master_craft_error: None,
             master_craft_generation: 0,
+            translate_target_language: CvLanguage::Arabic,
+            translate_destination: TranslateDestination::Variation,
+            translate_title_input,
+            translate_notes_input,
+            translate_loading: false,
+            translate_error: None,
+            translate_generation: 0,
             variation_company_input,
             variation_role_input,
             variation_jd_input,
@@ -1232,6 +1268,7 @@ impl WorkspaceView {
             _preview_inline_sub,
             _master_title_sub,
             _master_prompt_sub,
+            _translate_title_sub,
             _app_quit_sub,
         };
 
