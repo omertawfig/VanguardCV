@@ -24,35 +24,43 @@ use crate::ui::workspace::{
 
 pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = &workspace.theme;
+    let content_w = workspace.content_width().max(320.0);
+    let pad_x = workspace.page_padding_x();
+    let pad_x_f = f32::from(pad_x);
     let Some(doc) = workspace.active_document() else {
         return div()
+            .w(px(content_w))
             .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(720.0))
-            .mx_auto()
-            .px(workspace.page_padding_x())
-            .pt(px(48.0))
-            .gap(px(16.0))
-            .items_center()
-            .child(render_empty_state(
-                IconName::File,
-                "No CV selected",
-                "Open a CV from CV library to preview, edit on page, or export as PDF or DOCX.",
-                theme,
-            ))
-            .child(render_button(
-                "preview-empty-go-library",
-                "Go to CV library",
-                Some(IconName::Folder),
-                ButtonVariant::Primary,
-                false,
-                theme,
-                cx.listener(|this, _, _, cx| {
-                    this.navigate_to(WorkspaceViewPage::Library, cx);
-                    cx.notify();
-                }),
-            ));
+            .justify_center()
+            .child(
+                div()
+                    .w(px(content_w.min(720.0)))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .px(pad_x)
+                    .pt(px(48.0))
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(render_empty_state(
+                        IconName::File,
+                        "No CV selected",
+                        "Open a CV from CV library to preview, edit on page, or export as PDF or DOCX.",
+                        theme,
+                    ))
+                    .child(render_button(
+                        "preview-empty-go-library",
+                        "Go to CV library",
+                        Some(IconName::Folder),
+                        ButtonVariant::Primary,
+                        false,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to(WorkspaceViewPage::Library, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
     };
     let zoom = workspace.preview_zoom;
     let edit_mode = workspace.preferred_edit_mode;
@@ -64,27 +72,31 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
     let is_child = doc.parent_id.is_some();
     let parent = doc.parent_id.and_then(|pid| workspace.find_document(pid));
     let ai_running = workspace.ai_state.is_running;
-    let pad_x = workspace.page_padding_x();
-    let container_w = workspace.content_width().min(1248.0);
-    let avail_paper_w = (container_w - f32::from(pad_x) * 2.0 - 48.0).clamp(280.0, 1120.0);
+    let container_w = content_w.min(1248.0);
+    let inner_w = (container_w - pad_x_f * 2.0).max(260.0);
+    let avail_paper_w = (inner_w - 48.0).clamp(280.0, 1120.0);
 
     div()
+        .w(px(content_w))
         .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .max_w(px(1248.0))
-        .mx_auto()
-        .px(pad_x)
-        .pt(px(28.0))
-        .pb(px(72.0))
-        .gap(px(18.0))
-        // Page heading
+        .justify_center()
         .child(
             div()
+                .w(px(container_w))
+                .flex_shrink_0()
                 .flex()
-                .w_full()
-                .min_w_0()
+                .flex_col()
+                .px(pad_x)
+                .pt(px(28.0))
+                .pb(px(72.0))
+                .gap(px(18.0))
+                // Page heading
+                .child(
+                    div()
+                        .w(px(inner_w))
+                        .flex_shrink_0()
+                        .flex()
+                        .min_w_0()
                 .when(is_pdf_only || workspace.content_width() < 640.0, |el| {
                     el.flex_col()
                 })
@@ -403,13 +415,16 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
         )
         // AI progress/error, ATS alignment, reasoning summary, and pending proposals
         .when_some(
-            render_ai_review_panels(workspace, doc, true, theme, cx),
+            render_ai_review_panels(workspace, doc, true, inner_w, theme, cx),
             |el, panels| el.child(panels),
         )
         // Typst error banner (if compilation failed)
         .when_some(workspace.preview_error.clone(), |el, err| {
             el.child(
                 div()
+                    .w(px(inner_w))
+                    .flex_shrink_0()
+                    .overflow_hidden()
                     .flex()
                     .items_start()
                     .min_w_0()
@@ -451,6 +466,9 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
         // Sheet / Preview toolbar (all canvas & viewport controls grouped in one bar)
         .child(
             div()
+                .w(px(inner_w))
+                .flex_shrink_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -608,7 +626,8 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
 
             div()
                 .relative()
-                .w_full()
+                .w(px(inner_w))
+                .flex_shrink_0()
                 .min_w_0()
                 .rounded(px(6.0))
                 .border_1()
@@ -770,7 +789,8 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
         // Footnote
         .child(
             div()
-                .w_full()
+                .w(px(inner_w))
+                .flex_shrink_0()
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -789,6 +809,7 @@ pub fn render_preview_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                 } else {
                     "Personal details are combined with your CV only in this local preview."
                 }),
+        ),
         )
 }
 

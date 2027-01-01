@@ -601,7 +601,6 @@ impl WorkspaceView {
                         view.job_warnings = search_res.warnings;
                         view.job_listings_from_cache = false;
                         view.job_last_searched_signature = Some(cache_sig);
-                        view.job_expanded_slugs.clear();
                         view.job_error = None;
                     }
                     Err(err) => {
@@ -619,10 +618,21 @@ impl WorkspaceView {
         })
         .detach();
     }
-    pub fn toggle_job_jd_expanded(&mut self, slug: &str) {
-        if !self.job_expanded_slugs.remove(slug) {
-            self.job_expanded_slugs.insert(slug.to_string());
-        }
+    pub fn open_job_detail(&mut self, job: JobListing) {
+        self.job_country_dropdown_open = false;
+        self.selected_job_blocks = if !job.description_markdown.trim().is_empty() {
+            parse_job_description(&job.description_markdown)
+        } else if !job.preview.trim().is_empty() {
+            vec![JobDescriptionBlock::paragraph(job.preview.trim())]
+        } else {
+            Vec::new()
+        };
+        self.selected_job = Some(job);
+    }
+
+    pub fn close_job_detail(&mut self) {
+        self.selected_job = None;
+        self.selected_job_blocks.clear();
     }
 
     pub fn dismiss_job_error(&mut self) {
@@ -818,7 +828,8 @@ impl WorkspaceView {
         self.job_listings_from_cache = false;
         self.job_last_searched_signature = None;
         self.job_warnings.clear();
-        self.job_expanded_slugs.clear();
+        self.selected_job = None;
+        self.selected_job_blocks.clear();
         self.job_profiles_loading = false;
         self.job_listings_loading = false;
         self.job_error = None;
@@ -876,6 +887,8 @@ impl WorkspaceView {
         });
 
         self.current_view = WorkspaceViewPage::Library;
+        self.onboarding_step = OnboardingStep::EditMode;
+        self.onboarding_active = true;
         self.notify(
             "Workspace reset complete. All CVs, settings, and AI credentials were cleared; default skills preserved.",
         );

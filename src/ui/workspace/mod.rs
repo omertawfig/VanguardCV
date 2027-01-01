@@ -41,9 +41,10 @@ use crate::db::snapshots;
 use crate::db::sync::DebouncedSaver;
 use crate::importer::{ImportDraft, ImportLineRole, ImportSectionKind};
 use crate::jobs::{
-    CvSearchSource, FreehireProvider, JobDiscoveryCache, JobFilters, JobListing, JobProvider,
-    MAX_PAGE_NUMBER, MAX_PAGE_SIZE, SearchProfile, compute_cv_content_hash,
-    extract_fallback_profiles, generate_search_profiles_with_ai, normalize_country_code,
+    CvSearchSource, FreehireProvider, JobDescriptionBlock, JobDiscoveryCache, JobFilters,
+    JobListing, JobProvider, MAX_PAGE_NUMBER, MAX_PAGE_SIZE, SearchProfile,
+    compute_cv_content_hash, extract_fallback_profiles, generate_search_profiles_with_ai,
+    normalize_country_code, parse_job_description,
 };
 use crate::pdf::exporter;
 use crate::ui::components::ui::{
@@ -56,6 +57,7 @@ use crate::ui::views::jobs::render_jobs_view;
 use crate::ui::views::library::render_library_view;
 use crate::ui::views::modals::render_modal_overlay;
 use crate::ui::views::navigation::render_sidebar;
+use crate::ui::views::onboarding::render_onboarding_view;
 use crate::ui::views::preview::{render_live_preview_pane, render_preview_view};
 use crate::ui::views::privacy::render_privacy_view;
 use crate::ui::views::settings::render_settings_view;
@@ -87,6 +89,41 @@ pub enum WorkspaceViewPage {
     Skills,
     Privacy,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnboardingStep {
+    #[default]
+    EditMode,
+    ConnectAi,
+    Ready,
+}
+
+impl OnboardingStep {
+    pub fn index(self) -> usize {
+        match self {
+            OnboardingStep::EditMode => 0,
+            OnboardingStep::ConnectAi => 1,
+            OnboardingStep::Ready => 2,
+        }
+    }
+}
+
+/// Determines whether the first-run onboarding flow should open on startup.
+///
+/// Respects an explicit persisted `"true"` / `"false"` preference first; when
+/// unset, launches onboarding only on fresh installs (no saved CVs and no AI
+/// credentials) so existing upgraders are never interrupted.
+pub fn should_show_onboarding(
+    saved_completed: Option<&str>,
+    has_docs: bool,
+    has_ai_configured: bool,
+) -> bool {
+    match saved_completed.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("true") || v == "1" => false,
+        Some(v) if v.eq_ignore_ascii_case("false") || v == "0" => true,
+        _ => !has_docs && !has_ai_configured,
+    }
 }
 
 impl WorkspaceViewPage {
@@ -611,6 +648,8 @@ pub struct WorkspaceView {
     pub debounced_saver: Arc<DebouncedSaver>,
     pub theme: Theme,
     pub current_view: WorkspaceViewPage,
+    pub onboarding_active: bool,
+    pub onboarding_step: OnboardingStep,
     pub documents: Vec<CvDocument>,
     pub active_doc_id: Option<DocumentId>,
     /// Session-only ordered list of open CV documents displayed beneath CV library.
@@ -764,7 +803,9 @@ pub struct WorkspaceView {
     pub job_listings_from_cache: bool,
     pub job_profiles_stale: bool,
     pub job_warnings: Vec<String>,
-    pub job_expanded_slugs: HashSet<String>,
+    pub selected_job: Option<JobListing>,
+    /// Pre-parsed structured description blocks for `selected_job` so `render()` does zero parsing.
+    pub selected_job_blocks: Vec<JobDescriptionBlock>,
     pub job_profiles_loading: bool,
     pub job_listings_loading: bool,
     pub job_error: Option<String>,
@@ -794,6 +835,7 @@ pub struct WorkspaceView {
     pub _master_title_sub: Subscription,
     pub _master_prompt_sub: Subscription,
     pub _translate_title_sub: Subscription,
+    pub _gemini_key_sub: Subscription,
     pub _app_quit_sub: Subscription,
 }
 
@@ -1053,6 +1095,15 @@ impl WorkspaceView {
                 }
             },
         );
+        let _gemini_key_sub = cx.subscribe(
+            &gemini_api_key_input,
+            |this, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Submit) {
+                    this.save_gemini_api_key(cx);
+                    cx.notify();
+                }
+            },
+        );
         let _app_quit_sub = cx.on_app_quit(|this, cx| {
             this.prepare_for_app_close(cx);
             async {}
@@ -1085,6 +1136,22 @@ impl WorkspaceView {
             .flatten()
             .map(|raw| raw.trim().trim_start_matches(['v', 'V']).to_string())
             .filter(|v| !v.is_empty());
+        let saved_onboarding_completed = services
+            .repository
+            .load_setting(settings_keys::ONBOARDING_COMPLETED)
+            .ok()
+            .flatten();
+        let has_existing_ai = chatgpt_auth.signed_in || gemini_key_configured;
+        let onboarding_active = should_show_onboarding(
+            saved_onboarding_completed.as_deref(),
+            !docs.is_empty(),
+            has_existing_ai,
+        );
+        if saved_onboarding_completed.is_none() && !onboarding_active {
+            let _ = services
+                .repository
+                .save_setting(settings_keys::ONBOARDING_COMPLETED, "true");
+        }
 
         let mut view = Self {
             focus_handle: cx.focus_handle(),
@@ -1092,6 +1159,8 @@ impl WorkspaceView {
             debounced_saver,
             theme: initial_theme,
             current_view: WorkspaceViewPage::Library,
+            onboarding_active,
+            onboarding_step: OnboardingStep::EditMode,
             documents: docs,
             active_doc_id,
             open_doc_ids: Vec::new(),
@@ -1239,7 +1308,8 @@ impl WorkspaceView {
             job_listings_from_cache: false,
             job_profiles_stale: false,
             job_warnings: Vec::new(),
-            job_expanded_slugs: HashSet::new(),
+            selected_job: None,
+            selected_job_blocks: Vec::new(),
             job_profiles_loading: false,
             job_listings_loading: false,
             job_error: None,
@@ -1269,6 +1339,7 @@ impl WorkspaceView {
             _master_title_sub,
             _master_prompt_sub,
             _translate_title_sub,
+            _gemini_key_sub,
             _app_quit_sub,
         };
 

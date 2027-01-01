@@ -19,8 +19,9 @@ pub use extractor::{
 };
 pub use models::{
     CountryOption, CvSearchSource, DEFAULT_PAGE_SIZE, ExternalSearchLink, JOB_COUNTRIES,
-    JobFilters, JobListing, JobSearchResult, MAX_PAGE_NUMBER, MAX_PAGE_SIZE, PersistedProfileEntry,
-    SearchProfile, find_country_by_code, normalize_country_code,
+    JobDescriptionBlock, JobFilters, JobListing, JobSearchResult, MAX_PAGE_NUMBER, MAX_PAGE_SIZE,
+    PersistedProfileEntry, SearchProfile, find_country_by_code, is_freehire_host,
+    is_valid_http_url, normalize_country_code, parse_job_description,
 };
 pub use provider::{
     FREEHIRE_API_BASE_URL, FreehireProvider, JobProvider, build_external_search_links,
@@ -485,6 +486,167 @@ mod tests {
         assert!(
             !result.warnings.is_empty(),
             "fallback endpoint usage should attach an informational warning"
+        );
+    }
+
+    #[test]
+    fn job_listing_direct_employer_url_skips_freehire_and_parses_host() {
+        let mut job = JobListing {
+            public_slug: "senior-rust-eng".to_string(),
+            title: "Senior Rust Engineer".to_string(),
+            company: "Acme Security".to_string(),
+            location: "Remote".to_string(),
+            work_mode: Some("remote".to_string()),
+            salary_display: None,
+            seniority: None,
+            employment_type: None,
+            skills: vec!["Rust".to_string()],
+            preview: "Build fast systems.".to_string(),
+            description_markdown: String::new(),
+            apply_url: "https://www.jobs.lever.co/acme/12345".to_string(),
+            freehire_url: "https://freehire.me/jobs/senior-rust-eng".to_string(),
+            posted_at: None,
+            age_days: Some(0),
+            sort_timestamp: None,
+            age_label: Some("Today".to_string()),
+            source: None,
+            matched_profile: None,
+        };
+        assert_eq!(
+            job.direct_employer_url(),
+            Some("https://www.jobs.lever.co/acme/12345")
+        );
+        assert_eq!(
+            job.employer_apply_host().as_deref(),
+            Some("jobs.lever.co")
+        );
+
+        // Freehire/Openhire fallback URLs must NOT be treated as direct employer links.
+        job.apply_url = "https://freehire.me/jobs/senior-rust-eng".to_string();
+        assert_eq!(job.direct_employer_url(), None);
+        assert_eq!(job.employer_apply_host(), None);
+
+        job.apply_url = "https://openhire.me/jobs/senior-rust-eng".to_string();
+        assert_eq!(job.direct_employer_url(), None);
+        assert!(is_freehire_host("https://www.freehire.me/jobs/abc"));
+        assert!(!is_freehire_host("https://boards.greenhouse.io/company/jobs/1"));
+    }
+
+    #[test]
+    fn parse_job_description_formats_markdown_and_html_cleanly() {
+        let raw = r#"## About the Role
+We build **distributed** security tooling for [Acme Cloud](https://acme.example) &amp; partners.
+Join a team working on C\+\+ &lt;3 Rust services.
+
+**What you'll do:**
+- Design *high-throughput* APIs
+* Review threat models
+
+Requirements:
+1. 5+ years production Rust
+2. Familiarity with AWS IAM
+
+---
+<p>Apply with your <strong>CV</strong> today.</p>"#;
+
+        let blocks = parse_job_description(raw);
+        assert_eq!(
+            blocks,
+            vec![
+                JobDescriptionBlock::Heading {
+                    level: 2,
+                    text: "About the Role".to_string(),
+                },
+                JobDescriptionBlock::Paragraph {
+                    text: "We build distributed security tooling for Acme Cloud & partners. Join a team working on C++ <3 Rust services."
+                        .to_string(),
+                    bold_ranges: std::iter::once(9..20).collect(),
+                },
+                JobDescriptionBlock::Heading {
+                    level: 3,
+                    text: "What you'll do".to_string(),
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Design high-throughput APIs".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Review threat models".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Heading {
+                    level: 3,
+                    text: "Requirements".to_string(),
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "5+ years production Rust".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: Some("1.".to_string()),
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Familiarity with AWS IAM".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: Some("2.".to_string()),
+                },
+                JobDescriptionBlock::Divider,
+                JobDescriptionBlock::Paragraph {
+                    text: "Apply with your CV today.".to_string(),
+                    bold_ranges: std::iter::once(16..18).collect(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_job_description_splits_escaped_inline_bullets_and_highlights_colon_lead_ins() {
+        let raw = r#"## Minimum Qualifications
+\- Currently pursuing a Master's in Computer Science. \- Full-stack fundamentals: comfortable with Go, Python, and React \- Hands-on experience using Node\.js and C\+\+
+
+## Preferred Qualifications
+\- Course projects or CTFs
+\- Familiarity with Android or iOS internals"#;
+
+        let blocks = parse_job_description(raw);
+        assert_eq!(
+            blocks,
+            vec![
+                JobDescriptionBlock::Heading {
+                    level: 2,
+                    text: "Minimum Qualifications".to_string(),
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Currently pursuing a Master's in Computer Science.".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Full-stack fundamentals: comfortable with Go, Python, and React"
+                        .to_string(),
+                    bold_ranges: std::iter::once(0..24).collect(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Hands-on experience using Node.js and C++".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Heading {
+                    level: 2,
+                    text: "Preferred Qualifications".to_string(),
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Course projects or CTFs".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+                JobDescriptionBlock::Bullet {
+                    text: "Familiarity with Android or iOS internals".to_string(),
+                    bold_ranges: Vec::new(),
+                    ordered_prefix: None,
+                },
+            ]
         );
     }
 

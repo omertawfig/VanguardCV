@@ -20,7 +20,8 @@
 - **Flexible Editing Modes & Multi-Document Workflow:** Choose between **Both editors**, **Standard editor only**, or **PDF editor only** (in-place editing, drag-and-drop reordering, and one-click promotion/demotion between bullet points, entry headers, and section headers) in Settings, keep multiple CVs open in the sidebar with per-document Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), and switch cleanly between them.
 - **Zero-Trust PII Air-Gap:** Your name, email, phone, location, and personal links stay strictly local on your device and are stripped before any AI request is sent.
 - **Flexible AI Providers:** Connect using official **Sign in with ChatGPT** (OAuth 2.0 + PKCE) or your own **Google Gemini API** key stored securely in the Windows Credential Manager (never in SQLite).
-- **Job Discovery Tab:** Generate PII-stripped role search profiles per CV, browse live job postings filtered by country, freshness, and remote options, and launch one-click AI CV tailoring.
+- **Job Discovery & In-App Posting Viewer:** Generate PII-stripped role search profiles per CV, browse live job postings filtered by country, freshness, and remote options, read formatted full job descriptions directly inside the app with one-click direct employer **Apply** links (skipping aggregator wrapper pages when provided), and launch one-click AI CV tailoring.
+- **First-Run Onboarding Studio:** Guided setup on fresh installations (and replayable anytime via **Settings → Run setup guide**) with live miniature Editor tab previews for all three editing modes and optional ChatGPT or Google Gemini setup.
 - **Inline AI Review & Diffs:** Review, edit, accept, or revert AI-proposed rewrites and visibility toggles with full rationale and ATS alignment scoring.
 - **Embedded Typst PDF & Matching Word (`.docx`) Export:** Instant live split preview plus clean, ATS-friendly PDF and OOXML `.docx` export with matching Libertinus Serif layout and typography.
 - **Custom AI Skills (`omp`-style):** Enable, disable, import, or author reusable `SKILL.md` tailoring directives.
@@ -31,10 +32,10 @@
 
 Download the latest signed-checksum Windows installer from [**GitHub Releases**](https://github.com/omertawfig/VanguardCV/releases/latest):
 
-1. Run `VanguardCV-Setup-0.0.9-x64.exe` (per-user installer; installs to `%LOCALAPPDATA%\Programs\VanguardCV`).
+1. Run `VanguardCV-Setup-0.0.10-x64.exe` (per-user installer; installs to `%LOCALAPPDATA%\Programs\VanguardCV`).
 2. Verify checksum (optional):
    ```powershell
-   Get-FileHash .\VanguardCV-Setup-0.0.9-x64.exe -Algorithm SHA256
+   Get-FileHash .\VanguardCV-Setup-0.0.10-x64.exe -Algorithm SHA256
    ```
 3. Future updates can be checked, downloaded, and applied automatically from **Settings → Software updates** (toggle **Automatic updates** on or off at any time).
 

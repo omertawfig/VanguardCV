@@ -577,4 +577,25 @@ mod drag_reorder_tests {
         assert_eq!(next_open_doc_after_close(&mut open, a), None);
         assert!(open.is_empty());
     }
+
+    #[::core::prelude::v1::test]
+    fn onboarding_activation_respects_saved_flag_and_fresh_install_state() {
+        // Fresh installation: no saved setting, no CVs, no AI -> show onboarding
+        assert!(should_show_onboarding(None, false, false));
+
+        // Existing upgraders: already have CVs or AI configured -> skip automatically
+        assert!(!should_show_onboarding(None, true, false));
+        assert!(!should_show_onboarding(None, false, true));
+        assert!(!should_show_onboarding(None, true, true));
+
+        // Explicit persisted flags always take precedence
+        assert!(!should_show_onboarding(Some("true"), false, false));
+        assert!(!should_show_onboarding(Some("1"), false, false));
+        assert!(should_show_onboarding(Some("false"), true, true));
+        assert!(should_show_onboarding(Some("0"), true, false));
+
+        assert_eq!(OnboardingStep::EditMode.index(), 0);
+        assert_eq!(OnboardingStep::ConnectAi.index(), 1);
+        assert_eq!(OnboardingStep::Ready.index(), 2);
+    }
 }

@@ -584,6 +584,12 @@ impl WorkspaceView {
 
     pub fn navigate_to(&mut self, page: WorkspaceViewPage, cx: &mut Context<Self>) {
         self.commit_preview_inline_edit(cx);
+        if page == WorkspaceViewPage::Jobs
+            && self.current_view == WorkspaceViewPage::Jobs
+            && self.selected_job.is_some()
+        {
+            self.selected_job = None;
+        }
         let target_page = if page == WorkspaceViewPage::Editor
             && !self.preferred_edit_mode.allows_standard_editor()
         {
@@ -784,6 +790,43 @@ impl WorkspaceView {
             input.set_read_only(read_only, cx);
             cx.notify();
         });
+    }
+
+    pub fn open_onboarding(&mut self) {
+        self.active_dialog = None;
+        self.onboarding_step = OnboardingStep::EditMode;
+        self.onboarding_active = true;
+    }
+
+    pub fn set_onboarding_step(&mut self, step: OnboardingStep) {
+        self.onboarding_step = step;
+    }
+
+    pub fn complete_onboarding(&mut self) {
+        self.onboarding_active = false;
+        let _ = self
+            .services
+            .repository
+            .save_setting(settings_keys::ONBOARDING_COMPLETED, "true");
+    }
+
+    pub fn finish_onboarding_with_template(&mut self, cx: &mut Context<Self>) {
+        self.complete_onboarding();
+        self.current_view = WorkspaceViewPage::Library;
+        self.open_new_master_dialog(cx);
+    }
+
+    pub fn finish_onboarding_with_craft_ai(&mut self, cx: &mut Context<Self>) {
+        self.complete_onboarding();
+        self.current_view = WorkspaceViewPage::Library;
+        self.open_new_master_dialog(cx);
+        self.set_new_master_mode(NewMasterMode::AiPrompt, cx);
+    }
+
+    pub fn finish_onboarding_with_import(&mut self, cx: &mut Context<Self>) {
+        self.complete_onboarding();
+        self.current_view = WorkspaceViewPage::Library;
+        self.open_import_cv_picker(cx);
     }
 
     pub fn open_new_master_dialog(&mut self, cx: &mut Context<Self>) {

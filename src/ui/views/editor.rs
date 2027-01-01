@@ -21,35 +21,43 @@ use crate::ui::workspace::{
 
 pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceView>) -> Div {
     let theme = &workspace.theme;
+    let pane_w = workspace.editor_pane_width().max(320.0);
+    let pad_x = workspace.editor_padding_x();
+    let pad_x_f = f32::from(pad_x);
     let Some(doc) = workspace.active_document() else {
         return div()
+            .w(px(pane_w))
             .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(720.0))
-            .mx_auto()
-            .px(workspace.page_padding_x())
-            .pt(px(48.0))
-            .gap(px(16.0))
-            .items_center()
-            .child(render_empty_state(
-                IconName::File,
-                "No CV selected",
-                "Open a CV from CV library to edit its sections and live preview.",
-                theme,
-            ))
-            .child(render_button(
-                "editor-empty-go-library",
-                "Go to CV library",
-                Some(IconName::Folder),
-                ButtonVariant::Primary,
-                false,
-                theme,
-                cx.listener(|this, _, _, cx| {
-                    this.navigate_to(WorkspaceViewPage::Library, cx);
-                    cx.notify();
-                }),
-            ));
+            .justify_center()
+            .child(
+                div()
+                    .w(px(pane_w.min(720.0)))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .px(workspace.page_padding_x())
+                    .pt(px(48.0))
+                    .gap(px(16.0))
+                    .items_center()
+                    .child(render_empty_state(
+                        IconName::File,
+                        "No CV selected",
+                        "Open a CV from CV library to edit its sections and live preview.",
+                        theme,
+                    ))
+                    .child(render_button(
+                        "editor-empty-go-library",
+                        "Go to CV library",
+                        Some(IconName::Folder),
+                        ButtonVariant::Primary,
+                        false,
+                        theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.navigate_to(WorkspaceViewPage::Library, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
     };
     let parent = doc.parent_id.and_then(|pid| workspace.find_document(pid));
     let is_child = doc.parent_id.is_some();
@@ -57,29 +65,34 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
     let proposals = workspace.active_proposals_slice();
     let ai_running = workspace.ai_state.is_running;
 
-    let pad_x = workspace.editor_padding_x();
     let can_split = workspace.can_show_split_preview();
     let split_active = workspace.is_split_preview_active();
+    let page_w = pane_w.min(1120.0);
+    let inner_w = (page_w - pad_x_f * 2.0).max(260.0);
 
     div()
+        .w(px(pane_w))
         .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .max_w(px(1120.0))
-        .mx_auto()
-        .px(pad_x)
-        .pt(px(28.0))
-        .pb(px(72.0))
-        .gap(px(20.0))
-        // Page heading (constant stacked layout so action buttons never jump between views)
+        .justify_center()
         .child(
             div()
+                .w(px(page_w))
+                .flex_shrink_0()
                 .flex()
                 .flex_col()
-                .w_full()
-                .min_w_0()
-                .gap(px(12.0))
+                .px(pad_x)
+                .pt(px(28.0))
+                .pb(px(72.0))
+                .gap(px(20.0))
+                // Page heading (constant stacked layout so action buttons never jump between views)
+                .child(
+                    div()
+                        .w(px(inner_w))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(px(12.0))
                 .child(
                     div()
                         .w_full()
@@ -320,6 +333,8 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
         // Personal Contact Header Card
         .child(
             div()
+                .w(px(inner_w))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -415,12 +430,14 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
         )
         // AI progress/error, ATS alignment, reasoning summary, and pending proposal banner
         .when_some(
-            render_ai_review_panels(workspace, doc, false, theme, cx),
+            render_ai_review_panels(workspace, doc, false, inner_w, theme, cx),
             |el, panels| el.child(panels),
         )
         // Section list header
         .child(
             div()
+                .w(px(inner_w))
+                .flex_shrink_0()
                 .flex()
                 .when(is_rtl, |el| el.flex_row_reverse())
                 .items_center()
@@ -465,7 +482,8 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
         // Sections list
         .child(
             div()
-                .w_full()
+                .w(px(inner_w))
+                .flex_shrink_0()
                 .min_w_0()
                 .flex()
                 .flex_col()
@@ -515,6 +533,7 @@ pub fn render_editor_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                             "Drag the six-dot handle on the left to reorder sections, entries, bullets, or skills · Only enabled items appear in your PDF"
                         }),
                 ),
+        ),
         )
 }
 
@@ -531,9 +550,12 @@ pub fn render_ai_review_panels(
     workspace: &WorkspaceView,
     doc: &CvDocument,
     include_all_proposals: bool,
+    panel_w: f32,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Option<Div> {
+    let panel_w = panel_w.max(260.0);
+    let card_inner_w = (panel_w - 34.0).max(200.0);
     let is_child = doc.parent_id.is_some();
     let is_rtl = doc.body.language.is_rtl();
     let proposals = workspace.active_proposals_slice();
@@ -570,8 +592,10 @@ pub fn render_ai_review_panels(
 
     Some(
         div()
-            .w_full()
+            .w(px(panel_w))
+            .flex_shrink_0()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -579,7 +603,8 @@ pub fn render_ai_review_panels(
             .when(show_progress, |el| {
                 el.child(
                     div()
-                        .w_full()
+                        .w(px(panel_w))
+                        .flex_shrink_0()
                         .min_w_0()
                         .overflow_hidden()
                         .flex()
@@ -762,7 +787,8 @@ pub fn render_ai_review_panels(
                 let is_high = numeric >= 75;
                 el.child(
                     div()
-                        .w_full()
+                        .w(px(panel_w))
+                        .flex_shrink_0()
                         .min_w_0()
                         .overflow_hidden()
                         .flex()
@@ -775,6 +801,8 @@ pub fn render_ai_review_panels(
                         .border_color(theme.border)
                         .child(
                             div()
+                                .w(px(card_inner_w))
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -803,6 +831,7 @@ pub fn render_ai_review_panels(
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .px(px(10.0))
                                         .py(px(3.0))
                                         .rounded(px(RADIUS_SM))
@@ -825,6 +854,8 @@ pub fn render_ai_review_panels(
                             card.when(!score.matched_keywords.is_empty(), |c| {
                                 c.child(
                                     div()
+                                        .w(px(card_inner_w))
+                                        .min_w_0()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -851,6 +882,8 @@ pub fn render_ai_review_panels(
                             .when(!score.missing_keywords.is_empty(), |c| {
                                 c.child(
                                     div()
+                                        .w(px(card_inner_w))
+                                        .min_w_0()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -881,8 +914,10 @@ pub fn render_ai_review_panels(
             .when_some(if show_summary { ai_summary } else { None }, |el, summary_text| {
                 el.child(
                     div()
-                        .w_full()
+                        .w(px(panel_w))
+                        .flex_shrink_0()
                         .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
@@ -893,7 +928,7 @@ pub fn render_ai_review_panels(
                         .border_color(theme.border)
                         .child(
                             div()
-                                .w_full()
+                                .w(px(card_inner_w))
                                 .min_w_0()
                                 .flex()
                                 .items_center()
@@ -939,7 +974,7 @@ pub fn render_ai_review_panels(
                         )
                         .child(
                             div()
-                                .w_full()
+                                .w(px(card_inner_w))
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
@@ -980,7 +1015,7 @@ pub fn render_ai_review_panels(
                         )
                         .child(
                             div()
-                                .w_full()
+                                .w(px(card_inner_w))
                                 .min_w_0()
                                 .pt(px(6.0))
                                 .border_t_1()
@@ -998,9 +1033,19 @@ pub fn render_ai_review_panels(
             })
             // Pending AI Proposals Review Banner + Cards
             .when(show_proposals, |el| {
-                let mut review_stack = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
+                let mut review_stack = div()
+                    .w(px(panel_w))
+                    .flex_shrink_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0));
                 review_stack = review_stack.child(
                     div()
+                        .w(px(panel_w))
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1014,7 +1059,7 @@ pub fn render_ai_review_panels(
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(200.0))
+                                .min_w(px(180.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
@@ -1056,6 +1101,7 @@ pub fn render_ai_review_panels(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
@@ -1098,8 +1144,15 @@ pub fn render_ai_review_panels(
                         AiProposal::SummaryRewrite { .. } => "SUGGESTED SUMMARY REWRITE",
                         AiProposal::SkillReorder { .. } => "SUGGESTED SKILLS REORDER",
                     };
-                    review_stack = review_stack
-                        .child(render_proposal_card(workspace, prop, label, is_rtl, theme, cx));
+                    review_stack = review_stack.child(render_proposal_card(
+                        workspace,
+                        prop,
+                        label,
+                        is_rtl,
+                        Some(panel_w),
+                        theme,
+                        cx,
+                    ));
                 }
 
                 el.child(review_stack)
@@ -1112,6 +1165,7 @@ fn render_proposal_card(
     prop: &UiProposal,
     badge_label: &str,
     is_rtl: bool,
+    explicit_w: Option<f32>,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
@@ -1173,7 +1227,8 @@ fn render_proposal_card(
     };
 
     div()
-        .w_full()
+        .when_some(explicit_w, |d, w| d.w(px(w)).flex_shrink_0())
+        .when(explicit_w.is_none(), |d| d.w_full())
         .min_w_0()
         .mt(px(8.0))
         .p(px(12.0))
@@ -1259,6 +1314,7 @@ fn render_proposal_card(
                     div()
                         .w_full()
                         .min_w_0()
+                        .overflow_hidden()
                         .px(px(10.0))
                         .py(px(8.0))
                         .rounded(px(RADIUS_MD))
@@ -1291,6 +1347,7 @@ fn render_proposal_card(
                         div()
                             .w_full()
                             .min_w_0()
+                            .overflow_hidden()
                             .px(px(10.0))
                             .py(px(8.0))
                             .rounded(px(RADIUS_MD))
@@ -2098,6 +2155,7 @@ fn render_section_content(
                         prop,
                         "SUMMARY PROPOSAL",
                         is_rtl,
+                        None,
                         theme,
                         cx,
                     ))
@@ -2413,6 +2471,7 @@ fn render_section_content(
                         prop,
                         "SKILL REORDER PROPOSAL",
                         is_rtl,
+                        None,
                         theme,
                         cx,
                     ));
@@ -3172,6 +3231,7 @@ fn render_bullet_row(
             prop,
             "AI PROPOSAL",
             is_rtl,
+            None,
             theme,
             cx,
         ));

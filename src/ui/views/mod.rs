@@ -4,6 +4,7 @@ pub mod jobs;
 pub mod library;
 pub mod modals;
 pub mod navigation;
+pub mod onboarding;
 pub mod preview;
 pub mod privacy;
 pub mod settings;

@@ -20,19 +20,25 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
     };
     let header = &doc.pii_header;
     let redaction_count = workspace.payload_redaction_count();
-    let stack_columns = workspace.content_width() < 860.0;
+    let content_w = workspace.content_width().max(320.0);
+    let page_w = content_w.min(1248.0);
+    let stack_columns = content_w < 860.0;
 
     div()
+        .w(px(content_w))
         .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .max_w(px(1248.0))
-        .mx_auto()
-        .px(pad_x)
-        .pt(px(28.0))
-        .pb(px(72.0))
-        .gap(px(20.0))
+        .justify_center()
+        .child(
+            div()
+                .w(px(page_w))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .px(pad_x)
+                .pt(px(28.0))
+                .pb(px(72.0))
+                .gap(px(20.0))
         // Page heading
         .child(
             div()
@@ -853,6 +859,7 @@ pub fn render_privacy_view(workspace: &WorkspaceView, cx: &mut Context<Workspace
                                 )),
                         ),
                 ),
+        ),
         )
 }
 
@@ -892,17 +899,23 @@ fn render_privacy_no_document_state(
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
+    let content_w = workspace.content_width().max(320.0);
+    let page_w = content_w.min(1248.0);
     div()
+        .w(px(content_w))
         .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .max_w(px(1248.0))
-        .mx_auto()
-        .px(pad_x)
-        .pt(px(28.0))
-        .pb(px(72.0))
-        .gap(px(20.0))
+        .justify_center()
+        .child(
+            div()
+                .w(px(page_w))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .px(pad_x)
+                .pt(px(28.0))
+                .pb(px(72.0))
+                .gap(px(20.0))
         .child(
             div()
                 .flex()
@@ -976,6 +989,7 @@ fn render_privacy_no_document_state(
                                     .border_1()
                                     .border_color(theme.border_soft)
                                     .hover(|s| s.bg(theme.hover))
+                                    .active(|s| s.bg(theme.surface_elevated))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.select_document(doc_id, cx);
                                         cx.notify();
@@ -1037,5 +1051,6 @@ fn render_privacy_no_document_state(
                             }),
                         )),
                 ),
+        ),
         )
 }

@@ -5,7 +5,7 @@ use gpui::*;
 
 use crate::contracts::AiProviderKind;
 use crate::jobs::{
-    CvSearchSource, JOB_COUNTRIES, JobListing, MAX_PAGE_NUMBER, SearchProfile,
+    CvSearchSource, JOB_COUNTRIES, JobDescriptionBlock, JobListing, MAX_PAGE_NUMBER, SearchProfile,
     build_external_search_links,
 };
 use crate::ui::components::ui::{
@@ -25,6 +25,21 @@ pub fn render_jobs_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceVie
     // Card horizontal inset = p(16.0) * 2 + border_1() * 2 = 34.0
     let inner_w = (card_w - 34.0).max(220.0);
     let stack_header = card_w < 560.0;
+    let target_master_title = workspace.resolved_job_target_master_title();
+
+    if let Some(selected_job) = workspace.selected_job.as_ref() {
+        return render_job_detail_view(
+            workspace,
+            selected_job,
+            target_master_title.as_deref(),
+            content_w,
+            page_w,
+            card_w,
+            pad_x,
+            theme,
+            cx,
+        );
+    }
 
     let resolved_source = workspace.resolved_job_source();
     let ai_configured = workspace.is_ai_configured();
@@ -35,7 +50,6 @@ pub fn render_jobs_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceVie
 
     let external_links =
         build_external_search_links(&workspace.job_profiles, &workspace.job_filters);
-    let target_master_title = workspace.resolved_job_target_master_title();
 
     div()
         .w(px(content_w))
@@ -1855,7 +1869,6 @@ fn render_results_section(
                     render_job_card(
                         idx,
                         job,
-                        workspace.job_expanded_slugs.contains(&job.public_slug),
                         !workspace.documents.is_empty(),
                         card_w,
                         inner_w,
@@ -1929,17 +1942,17 @@ fn render_results_section(
 fn render_job_card(
     idx: usize,
     job: &JobListing,
-    is_expanded: bool,
     can_tailor: bool,
     card_w: f32,
     inner_w: f32,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
 ) -> Div {
-    let apply_url = job.apply_url.clone();
-    let slug_for_toggle = job.public_slug.clone();
+    let job_for_open = job.clone();
+    let job_for_title = job.clone();
     let job_for_tailor = job.clone();
     let stack_card_header = inner_w < 580.0;
+    let direct_host = job.employer_apply_host();
 
     let work_mode_badge = job.work_mode.as_deref().map(|mode| {
         let lower = mode.to_ascii_lowercase();
@@ -1985,11 +1998,20 @@ fn render_job_card(
                         .gap(px(3.0))
                         .child(
                             div()
+                                .id(el_id(format!("job-title-open-{idx}")))
+                                .cursor_pointer()
                                 .w_full()
                                 .min_w_0()
                                 .text_size(px(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
+                                .hover(|s| s.text_color(theme.accent_text))
+                                .active(|s| s.text_color(theme.accent))
+                                .tooltip(|_window, cx| tooltip_view("Open full job posting", cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_job_detail(job_for_title.clone());
+                                    cx.notify();
+                                }))
                                 .child(job.title.clone()),
                         )
                         .child(
@@ -2011,12 +2033,12 @@ fn render_job_card(
                         .child(render_button(
                             format!("job-open-btn-{idx}"),
                             "Open posting",
-                            Some(IconName::Arrow),
+                            Some(IconName::File),
                             ButtonVariant::Secondary,
                             false,
                             theme,
                             cx.listener(move |this, _, _, cx| {
-                                this.open_job_url(&apply_url);
+                                this.open_job_detail(job_for_open.clone());
                                 cx.notify();
                             }),
                         ))
@@ -2034,7 +2056,7 @@ fn render_job_card(
                         )),
                 ),
         )
-        // Badges row: work mode, salary, seniority, age, matched profile
+        // Badges row: work mode, salary, seniority, age, matched profile, direct employer link
         .child(
             div()
                 .w(px(inner_w))
@@ -2117,6 +2139,20 @@ fn render_job_card(
                             .text_color(theme.muted)
                             .child(format!("Profile: {profile_name}")),
                     )
+                })
+                .when_some(direct_host, |row, host| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme.add_bg)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.add_text)
+                            .child(format!("Direct · {host}")),
+                    )
                 }),
         )
         // Description preview
@@ -2130,90 +2166,713 @@ fn render_job_card(
                     .child(job.preview.clone()),
             )
         })
-        // Skills tags + Expand full JD toggle
+        // Skills tags
+        .when(!job.skills.is_empty(), |card| {
+            card.child(
+                div()
+                    .w(px(inner_w))
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(5.0))
+                    .children(job.skills.iter().take(8).map(|skill| {
+                        div()
+                            .flex_shrink_0()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(theme.input)
+                            .border_1()
+                            .border_color(theme.border_soft)
+                            .text_size(px(11.0))
+                            .text_color(theme.secondary)
+                            .child(skill.clone())
+                    }))
+                    .when(job.skills.len() > 8, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.muted)
+                                .child(format!("+{} more", job.skills.len() - 8)),
+                        )
+                    }),
+            )
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_job_detail_view(
+    workspace: &WorkspaceView,
+    job: &JobListing,
+    target_master_title: Option<&str>,
+    content_w: f32,
+    page_w: f32,
+    card_w: f32,
+    pad_x: Pixels,
+    theme: &Theme,
+    cx: &mut Context<WorkspaceView>,
+) -> Div {
+    let can_tailor = !workspace.documents.is_empty();
+    let direct_url = job.direct_employer_url().map(str::to_string);
+    let direct_host = job.employer_apply_host();
+    let freehire_fallback = (!job.freehire_url.trim().is_empty()).then(|| job.freehire_url.clone());
+
+    let detail_inner_w = (card_w - 46.0).max(220.0);
+    // Body card horizontal inset = p(24.0) * 2 + border_1() * 2 = 50.0.
+    // Span the full available card width across both windowed and full-screen layouts.
+    let body_inner_w = (card_w - 50.0).max(220.0);
+    let stack_top_bar = card_w < 600.0;
+    let stack_footer = card_w < 620.0;
+
+    let work_mode_badge = job.work_mode.as_deref().map(|mode| {
+        let lower = mode.to_ascii_lowercase();
+        if lower == "remote" {
+            ("Remote", true)
+        } else if lower == "hybrid" {
+            ("Hybrid", false)
+        } else if lower == "onsite" || lower == "on_site" {
+            ("Onsite", false)
+        } else {
+            (mode, false)
+        }
+    });
+
+    let blocks = workspace.selected_job_blocks.as_slice();
+
+    let job_for_tailor_top = job.clone();
+    let job_for_tailor_bottom = job.clone();
+    let direct_url_top = direct_url.clone();
+    let direct_url_bottom = direct_url.clone();
+    let direct_host_top = direct_host.clone();
+    let direct_host_bottom = direct_host.clone();
+    let freehire_top = freehire_fallback.clone();
+    let freehire_bottom = freehire_fallback;
+
+    div()
+        .w(px(content_w))
+        .flex()
+        .justify_center()
         .child(
             div()
-                .w(px(inner_w))
+                .w(px(page_w))
+                .flex_shrink_0()
                 .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(8.0))
+                .flex_col()
+                .px(pad_x)
+                .pt(px(24.0))
+                .pb(px(72.0))
+                .gap(px(16.0))
+                // Top action bar: Back to results | Tailor CV + Direct Employer Apply
+                .child(
+                    div()
+                        .w(px(card_w))
+                        .flex_shrink_0()
+                        .flex()
+                        .when(stack_top_bar, |d| d.flex_col().items_start())
+                        .when(!stack_top_bar, |d| {
+                            d.flex_row().items_center().justify_between()
+                        })
+                        .gap(px(10.0))
+                        .child(render_button(
+                            "job-detail-back-btn",
+                            "Back to results",
+                            Some(IconName::ArrowLeft),
+                            ButtonVariant::Ghost,
+                            false,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_job_detail();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(render_button(
+                                    "job-detail-tailor-top-btn",
+                                    "Tailor CV",
+                                    Some(IconName::Sparkles),
+                                    if direct_url_top.is_some() {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Primary
+                                    },
+                                    !can_tailor,
+                                    theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.tailor_cv_for_job(&job_for_tailor_top, cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .when_some(direct_url_top, |row, url| {
+                                    let host_tip = direct_host_top
+                                        .clone()
+                                        .map(|h| format!("Apply directly on {h} (skips Freehire.me)"))
+                                        .unwrap_or_else(|| {
+                                            "Open direct employer application page".to_string()
+                                        });
+                                    row.child(
+                                        render_button(
+                                            "job-detail-apply-top-btn",
+                                            "Apply",
+                                            Some(IconName::Arrow),
+                                            ButtonVariant::Primary,
+                                            false,
+                                            theme,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_job_url(&url);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .tooltip(move |_window, cx| {
+                                            tooltip_view(host_tip.clone(), cx)
+                                        }),
+                                    )
+                                })
+                                .when(direct_url.is_none(), |row| {
+                                    row.when_some(freehire_top, |r, fh_url| {
+                                        r.child(
+                                            render_button(
+                                                "job-detail-source-top-btn",
+                                                "Open on Freehire.me",
+                                                Some(IconName::Arrow),
+                                                ButtonVariant::Secondary,
+                                                false,
+                                                theme,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_job_url(&fh_url);
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .tooltip(|_window, cx| {
+                                                tooltip_view(
+                                                    "No direct employer link was included in the API response",
+                                                    cx,
+                                                )
+                                            }),
+                                        )
+                                    })
+                                }),
+                        ),
+                )
+                // Hero Posting Header Card
+                .child(
+                    div()
+                        .w(px(card_w))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .p(px(22.0))
+                        .rounded(px(8.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.0))
+                        // Title + Company & Location
+                        .child(
+                            div()
+                                .w(px(detail_inner_w))
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .text_size(px(22.0))
+                                        .line_height(px(28.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text)
+                                        .child(job.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .text_size(px(14.0))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(job.company.clone()),
+                                        )
+                                        .child(div().text_color(theme.muted).child("·"))
+                                        .child(
+                                            div()
+                                                .text_color(theme.secondary)
+                                                .child(job.location.clone()),
+                                        ),
+                                ),
+                        )
+                        // Structured metadata pills
+                        .child(
+                            div()
+                                .w(px(detail_inner_w))
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .when_some(work_mode_badge, |row, (label, is_remote)| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(if is_remote {
+                                                theme.accent_soft
+                                            } else {
+                                                theme.input
+                                            })
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if is_remote {
+                                                theme.accent_text
+                                            } else {
+                                                theme.secondary
+                                            })
+                                            .child(label.to_string()),
+                                    )
+                                })
+                                .when_some(job.salary_display.clone(), |row, salary| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.add_bg)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.add_text)
+                                            .child(salary),
+                                    )
+                                })
+                                .when_some(job.employment_type.clone(), |row, emp| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.input)
+                                            .text_size(px(12.0))
+                                            .text_color(theme.secondary)
+                                            .child(emp),
+                                    )
+                                })
+                                .when_some(job.seniority.clone(), |row, level| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.input)
+                                            .text_size(px(12.0))
+                                            .text_color(theme.secondary)
+                                            .child(level),
+                                    )
+                                })
+                                .when_some(job.age_label.clone(), |row, age| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.input)
+                                            .text_size(px(12.0))
+                                            .text_color(theme.muted)
+                                            .child(format!("Posted {age}")),
+                                    )
+                                })
+                                .when_some(job.matched_profile.clone(), |row, profile| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(theme.border_soft)
+                                            .text_size(px(12.0))
+                                            .text_color(theme.muted)
+                                            .child(format!("Matched: {profile}")),
+                                    )
+                                })
+                                .when_some(direct_host, |row, host| {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(9.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .bg(theme.add_bg)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.add_text)
+                                            .child(format!("Direct employer · {host}")),
+                                    )
+                                }),
+                        )
+                        // Skills list
+                        .when(!job.skills.is_empty(), |card| {
+                            card.child(
+                                div()
+                                    .w(px(detail_inner_w))
+                                    .min_w_0()
+                                    .pt(px(12.0))
+                                    .border_t_1()
+                                    .border_color(theme.border_soft)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.secondary)
+                                            .child("Skills & technologies"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .flex_wrap()
+                                            .gap(px(6.0))
+                                            .children(job.skills.iter().map(|skill| {
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(8.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.input)
+                                                    .border_1()
+                                                    .border_color(theme.border_soft)
+                                                    .text_size(px(12.0))
+                                                    .text_color(theme.text)
+                                                    .child(skill.clone())
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
+                // Formatted Posting Details Body Card
+                .child(
+                    div()
+                        .w(px(card_w))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .p(px(24.0))
+                        .rounded(px(8.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.0))
+                        .child(
+                            div()
+                                .w(px(body_inner_w))
+                                .min_w_0()
+                                .pb(px(10.0))
+                                .border_b_1()
+                                .border_color(theme.border_soft)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(15.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child("Job description"),
+                                )
+                                .when_some(target_master_title, |row, master| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.muted)
+                                            .child(format!("Tailor branches from: {master}")),
+                                    )
+                                }),
+                        )
+                        .child(if blocks.is_empty() {
+                            div()
+                                .w(px(body_inner_w))
+                                .min_w_0()
+                                .py(px(12.0))
+                                .text_size(px(13.0))
+                                .line_height(px(20.0))
+                                .text_color(theme.secondary)
+                                .child(
+                                    "This listing did not include a full description in the feed. Use Apply to view the original posting.",
+                                )
+                        } else {
+                            div()
+                                .w(px(body_inner_w))
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .children(blocks.iter().enumerate().map(|(i, block)| {
+                                    let prev = i.checked_sub(1).and_then(|p| blocks.get(p));
+                                    render_job_description_block(i, prev, block, theme)
+                                }))
+                        }),
+                )
+                // Bottom Action Footer
+                .child(
+                    div()
+                        .w(px(card_w))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .px(px(20.0))
+                        .py(px(14.0))
+                        .rounded(px(8.0))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .when(stack_footer, |d| d.flex_col().items_start())
+                        .when(!stack_footer, |d| {
+                            d.flex_row().items_center().justify_between()
+                        })
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.0))
+                                .line_height(px(17.5))
+                                .text_color(theme.secondary)
+                                .child(if let Some(host) = direct_host_bottom.as_deref() {
+                                    format!(
+                                        "Apply opens the employer's page on {host} directly."
+                                    )
+                                } else {
+                                    "No direct employer URL was provided for this listing."
+                                        .to_string()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(render_button(
+                                    "job-detail-tailor-bottom-btn",
+                                    "Tailor CV",
+                                    Some(IconName::Sparkles),
+                                    if direct_url_bottom.is_some() {
+                                        ButtonVariant::Secondary
+                                    } else {
+                                        ButtonVariant::Primary
+                                    },
+                                    !can_tailor,
+                                    theme,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.tailor_cv_for_job(&job_for_tailor_bottom, cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .when_some(direct_url_bottom, |row, url| {
+                                    row.child(render_button(
+                                        "job-detail-apply-bottom-btn",
+                                        "Apply",
+                                        Some(IconName::Arrow),
+                                        ButtonVariant::Primary,
+                                        false,
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_job_url(&url);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                })
+                                .when(direct_url.is_none(), |row| {
+                                    row.when_some(freehire_bottom, |r, fh_url| {
+                                        r.child(render_button(
+                                            "job-detail-source-bottom-btn",
+                                            "Open on Freehire.me",
+                                            Some(IconName::Arrow),
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            theme,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_job_url(&fh_url);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    })
+                                }),
+                        ),
+                ),
+        )
+}
+
+fn styled_job_text(
+    text: &str,
+    bold_ranges: &[std::ops::Range<usize>],
+    theme: &Theme,
+) -> StyledText {
+    if bold_ranges.is_empty() {
+        return StyledText::new(text.to_string());
+    }
+    let highlights = bold_ranges
+        .iter()
+        .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end))
+        .map(|r| {
+            (
+                r.clone(),
+                HighlightStyle {
+                    color: Some(theme.text.into()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )
+        });
+    StyledText::new(text.to_string()).with_highlights(highlights)
+}
+
+fn render_job_description_block(
+    index: usize,
+    prev: Option<&JobDescriptionBlock>,
+    block: &JobDescriptionBlock,
+    theme: &Theme,
+) -> Div {
+    match block {
+        JobDescriptionBlock::Heading { level, text } => {
+            let is_major = *level <= 2;
+            let show_top_rule = is_major
+                && index > 0
+                && !matches!(
+                    prev,
+                    Some(JobDescriptionBlock::Heading { .. } | JobDescriptionBlock::Divider)
+                );
+            let top_pad = if index == 0 {
+                0.0
+            } else if show_top_rule {
+                14.0
+            } else if matches!(prev, Some(JobDescriptionBlock::Heading { .. })) {
+                4.0
+            } else if is_major {
+                14.0
+            } else {
+                10.0
+            };
+
+            div()
+                .w_full()
+                .min_w_0()
+                .when(show_top_rule, |d| {
+                    d.mt(px(8.0)).border_t_1().border_color(theme.border_soft)
+                })
+                .when(top_pad > 0.0, |d| d.pt(px(top_pad)))
+                .pb(px(2.0))
+                .text_size(px(if is_major { 16.0 } else { 14.5 }))
+                .line_height(px(if is_major { 22.0 } else { 20.5 }))
+                .font_weight(if is_major {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::SEMIBOLD
+                })
+                .text_color(theme.text)
+                .child(text.clone())
+        }
+        JobDescriptionBlock::Paragraph { text, bold_ranges } => {
+            let extra_top = match prev {
+                Some(JobDescriptionBlock::Paragraph { .. }) => 4.0,
+                Some(JobDescriptionBlock::Bullet { .. }) => 6.0,
+                _ => 0.0,
+            };
+            div()
+                .w_full()
+                .min_w_0()
+                .when(extra_top > 0.0, |d| d.pt(px(extra_top)))
+                .text_size(px(13.5))
+                .line_height(px(22.0))
+                .text_color(theme.body_text)
+                .child(styled_job_text(text, bold_ranges, theme))
+        }
+        JobDescriptionBlock::Bullet {
+            text,
+            bold_ranges,
+            ordered_prefix,
+        } => {
+            let extra_top = match prev {
+                Some(JobDescriptionBlock::Paragraph { .. }) => 4.0,
+                _ => 0.0,
+            };
+            div()
+                .w_full()
+                .min_w_0()
+                .when(extra_top > 0.0, |d| d.pt(px(extra_top)))
+                .pl(px(4.0))
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .child(if let Some(prefix) = ordered_prefix {
+                    div()
+                        .flex_shrink_0()
+                        .w(px(22.0))
+                        .text_right()
+                        .text_size(px(13.0))
+                        .line_height(px(21.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.secondary)
+                        .child(prefix.clone())
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_shrink_0()
+                        .w(px(12.0))
+                        .pt(px(8.5))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(5.0))
+                                .rounded_full()
+                                .bg(theme.muted),
+                        )
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(160.0))
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(5.0))
-                        .children(job.skills.iter().take(8).map(|skill| {
-                            div()
-                                .flex_shrink_0()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(theme.input)
-                                .border_1()
-                                .border_color(theme.border_soft)
-                                .text_size(px(11.0))
-                                .text_color(theme.secondary)
-                                .child(skill.clone())
-                        })),
+                        .min_w_0()
+                        .text_size(px(13.5))
+                        .line_height(px(21.5))
+                        .text_color(theme.body_text)
+                        .child(styled_job_text(text, bold_ranges, theme)),
                 )
-                .when(!job.description_markdown.trim().is_empty(), |row| {
-                    row.child(
-                        div()
-                            .id(el_id(format!("job-expand-jd-{idx}")))
-                            .cursor_pointer()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_text)
-                            .hover(|s| s.text_color(theme.text))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_job_jd_expanded(&slug_for_toggle);
-                                cx.notify();
-                            }))
-                            .child(if is_expanded {
-                                "Hide full description"
-                            } else {
-                                "Show full description"
-                            })
-                            .child(render_icon(
-                                if is_expanded {
-                                    IconName::Up
-                                } else {
-                                    IconName::Down
-                                },
-                                11.0,
-                                theme.accent_icon,
-                            )),
-                    )
-                }),
-        )
-        // Expanded Full Markdown JD
-        .when(
-            is_expanded && !job.description_markdown.trim().is_empty(),
-            |card| {
-                card.child(
-                    div()
-                        .w(px(inner_w))
-                        .overflow_hidden()
-                        .mt(px(4.0))
-                        .p(px(12.0))
-                        .rounded(px(6.0))
-                        .bg(theme.input)
-                        .border_1()
-                        .border_color(theme.border_soft)
-                        .text_size(px(12.0))
-                        .line_height(px(18.0))
-                        .text_color(theme.text)
-                        .child(job.description_markdown.clone()),
-                )
-            },
-        )
+        }
+        JobDescriptionBlock::Divider => div()
+            .w_full()
+            .h(px(1.0))
+            .my(px(8.0))
+            .bg(theme.border_soft),
+    }
 }

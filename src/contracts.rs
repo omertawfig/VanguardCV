@@ -40,6 +40,8 @@ pub mod settings_keys {
     pub const AUTO_UPDATE_ENABLED: &str = "app.auto_update_enabled";
     /// Release version explicitly skipped by the user from the sidebar update notification.
     pub const SKIPPED_UPDATE_VERSION: &str = "app.skipped_update_version";
+    /// Whether the user has completed or dismissed the first-run onboarding workflow ("true"/"false").
+    pub const ONBOARDING_COMPLETED: &str = "app.onboarding_completed";
 }
 
 // ---------------------------------------------------------------------------

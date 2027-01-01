@@ -109,20 +109,20 @@ impl Render for WorkspaceView {
                 this.finish_editor_drag(cx);
             }))
             .on_action(cx.listener(|this, _: &NewVariation, _window, cx| {
-                if this.active_dialog.is_none() {
+                if !this.onboarding_active && this.active_dialog.is_none() {
                     this.open_variation_dialog(None, cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &ExportPdfShortcut, _window, cx| {
-                if this.active_dialog.is_none() {
+                if !this.onboarding_active && this.active_dialog.is_none() {
                     this.commit_preview_inline_edit(cx);
                     this.open_export_dialog();
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleAiPanel, _window, cx| {
-                if this.active_dialog.is_none() {
+                if !this.onboarding_active && this.active_dialog.is_none() {
                     match this.current_view {
                         WorkspaceViewPage::Editor => {
                             this.toggle_split_preview(cx);
@@ -150,13 +150,14 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &AcceptAllProposals, _window, cx| {
-                if this.active_dialog.is_none() {
+                if !this.onboarding_active && this.active_dialog.is_none() {
                     this.accept_all_proposals(cx);
                     cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoEdit, window, cx| {
-                if this.active_dialog.is_none()
+                if !this.onboarding_active
+                    && this.active_dialog.is_none()
                     && matches!(
                         this.current_view,
                         WorkspaceViewPage::Editor
@@ -169,7 +170,8 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &RedoEdit, window, cx| {
-                if this.active_dialog.is_none()
+                if !this.onboarding_active
+                    && this.active_dialog.is_none()
                     && matches!(
                         this.current_view,
                         WorkspaceViewPage::Editor
@@ -186,17 +188,34 @@ impl Render for WorkspaceView {
                     this.close_dialog();
                     window.focus(&this.focus_handle);
                     cx.notify();
+                } else if this.onboarding_active {
+                    this.complete_onboarding();
+                    window.focus(&this.focus_handle);
+                    cx.notify();
+                } else if this.current_view == WorkspaceViewPage::Jobs
+                    && this.selected_job.is_some()
+                {
+                    this.close_job_detail();
+                    window.focus(&this.focus_handle);
+                    cx.notify();
                 } else if this.cancel_or_commit_preview_inline_edit(cx) {
                     window.focus(&this.focus_handle);
                     cx.notify();
                 }
             }))
+            // First-run onboarding studio (replaces main workspace chrome cleanly while active)
+            .when(self.onboarding_active, |root| {
+                root.child(render_onboarding_view(self, cx))
+            })
             // Collapsible sidebar (expands to 228px / 204px, retracts smoothly to a 56px icon rail)
-            .child(render_sidebar(self, cx))
+            .when(!self.onboarding_active, |root| {
+                root.child(render_sidebar(self, cx))
+            })
             // Main shell
-            .child(
-                div()
-                    .flex_1()
+            .when(!self.onboarding_active, |root| {
+                root.child(
+                    div()
+                        .flex_1()
                     .flex()
                     .flex_col()
                     .h_full()
@@ -230,27 +249,34 @@ impl Render for WorkspaceView {
                                             WorkspaceViewPage::Editor
                                                 | WorkspaceViewPage::Preview
                                                 | WorkspaceViewPage::Privacy
-                                        ),
+                                        ) || (view == WorkspaceViewPage::Jobs
+                                            && self.selected_job.is_some()),
                                         |el| {
+                                            let is_job_detail = view == WorkspaceViewPage::Jobs
+                                                && self.selected_job.is_some();
                                             let is_pdf_only = self.preferred_edit_mode
                                                 == PreferredEditMode::PdfEditorOnly;
-                                            let (back_target, back_tip) = match view {
-                                                WorkspaceViewPage::Editor => (
-                                                    WorkspaceViewPage::Library,
-                                                    "Back to CV library",
-                                                ),
-                                                WorkspaceViewPage::Preview if is_pdf_only => (
-                                                    WorkspaceViewPage::Library,
-                                                    "Back to CV library",
-                                                ),
-                                                WorkspaceViewPage::Privacy if is_pdf_only => (
-                                                    WorkspaceViewPage::Preview,
-                                                    "Back to PDF editor",
-                                                ),
-                                                _ => (
-                                                    WorkspaceViewPage::Editor,
-                                                    "Back to CV editor",
-                                                ),
+                                            let (back_target, back_tip) = if is_job_detail {
+                                                (WorkspaceViewPage::Jobs, "Back to job results")
+                                            } else {
+                                                match view {
+                                                    WorkspaceViewPage::Editor => (
+                                                        WorkspaceViewPage::Library,
+                                                        "Back to CV library",
+                                                    ),
+                                                    WorkspaceViewPage::Preview if is_pdf_only => (
+                                                        WorkspaceViewPage::Library,
+                                                        "Back to CV library",
+                                                    ),
+                                                    WorkspaceViewPage::Privacy if is_pdf_only => (
+                                                        WorkspaceViewPage::Preview,
+                                                        "Back to PDF editor",
+                                                    ),
+                                                    _ => (
+                                                        WorkspaceViewPage::Editor,
+                                                        "Back to CV editor",
+                                                    ),
+                                                }
                                             };
                                             el.child(render_icon_button(
                                                 "topbar-back-btn",
@@ -259,7 +285,11 @@ impl Render for WorkspaceView {
                                                 false,
                                                 &theme,
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.navigate_to(back_target, cx);
+                                                    if is_job_detail {
+                                                        this.close_job_detail();
+                                                    } else {
+                                                        this.navigate_to(back_target, cx);
+                                                    }
                                                     cx.notify();
                                                 }),
                                             ))
@@ -277,6 +307,9 @@ impl Render for WorkspaceView {
                                         self.preferred_edit_mode,
                                         active_doc_info,
                                         parent_master_info,
+                                        self.selected_job
+                                            .as_ref()
+                                            .map(|j| format!("{} — {}", j.company, j.title)),
                                         is_narrow,
                                         &theme,
                                         cx,
@@ -427,8 +460,15 @@ impl Render for WorkspaceView {
                             .child(render_live_preview_pane(self, preview_w, cx))
                             .into_any_element()
                     } else {
+                        let scroll_id = if view == WorkspaceViewPage::Jobs
+                            && self.selected_job.is_some()
+                        {
+                            el_id("main-content-scroll-JobsDetail")
+                        } else {
+                            el_id(format!("main-content-scroll-{view:?}"))
+                        };
                         div()
-                            .id(el_id(format!("main-content-scroll-{view:?}")))
+                            .id(scroll_id)
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
@@ -488,7 +528,8 @@ impl Render for WorkspaceView {
                                 )
                             }),
                     ),
-            )
+                )
+            })
             // Modal dialog overlay
             .when_some(render_modal_overlay(self, cx), |el, modal| el.child(modal))
             // Toast notification banner (rendered above modals so validation errors stay visible)
@@ -1009,6 +1050,7 @@ fn render_topbar_breadcrumbs(
     preferred_edit_mode: PreferredEditMode,
     active_doc: Option<(String, Option<DocumentId>)>,
     parent_master: Option<(DocumentId, String)>,
+    selected_job_label: Option<String>,
     is_narrow: bool,
     theme: &Theme,
     cx: &mut Context<WorkspaceView>,
@@ -1031,11 +1073,31 @@ fn render_topbar_breadcrumbs(
             ));
         }
         WorkspaceViewPage::Jobs => {
-            trail = trail.child(render_crumb_current(
-                IconName::Briefcase,
-                view.display_name(),
-                theme,
-            ));
+            if let Some(job_label) = selected_job_label {
+                if !is_narrow {
+                    trail = trail
+                        .child(render_crumb_link(
+                            "crumb-jobs-list",
+                            IconName::Briefcase,
+                            view.display_name(),
+                            "Return to job results",
+                            None,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_job_detail();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(render_crumb_sep(theme));
+                }
+                trail = trail.child(render_crumb_current(IconName::File, job_label, theme));
+            } else {
+                trail = trail.child(render_crumb_current(
+                    IconName::Briefcase,
+                    view.display_name(),
+                    theme,
+                ));
+            }
         }
         WorkspaceViewPage::Skills => {
             trail = trail.child(render_crumb_current(

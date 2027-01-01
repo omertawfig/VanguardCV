@@ -48,17 +48,24 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
         ),
     };
 
+    let content_w = workspace.content_width().max(320.0);
+    let page_w = content_w.min(1120.0);
+
     div()
+        .w(px(content_w))
         .flex()
-        .flex_col()
-        .w_full()
-        .min_w_0()
-        .max_w(px(1120.0))
-        .mx_auto()
-        .px(pad_x)
-        .pt(px(28.0))
-        .pb(px(72.0))
-        .gap(px(20.0))
+        .justify_center()
+        .child(
+            div()
+                .w(px(page_w))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .px(pad_x)
+                .pt(px(28.0))
+                .pb(px(72.0))
+                .gap(px(20.0))
         // Page heading
         .child(
             div()
@@ -524,5 +531,6 @@ pub fn render_skills_view(workspace: &WorkspaceView, cx: &mut Context<WorkspaceV
                                 )),
                         ),
                 ),
+        ),
         )
 }

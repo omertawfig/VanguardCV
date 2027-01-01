@@ -558,7 +558,7 @@ pub struct JobListing {
     pub preview: String,
     /// Full Markdown job description passed directly to CV tailoring on 1 click.
     pub description_markdown: String,
-    /// Employer's direct application URL (falls back to posting page when `direct_apply`).
+    /// Employer's direct application URL (falls back to posting page when unavailable).
     pub apply_url: String,
     /// Canonical listing URL (`https://freehire.me/jobs/{public_slug}`).
     pub freehire_url: String,
@@ -571,6 +571,746 @@ pub struct JobListing {
     pub source: Option<String>,
     /// Name of the search profile that surfaced this opportunity.
     pub matched_profile: Option<String>,
+}
+
+impl JobListing {
+    /// Returns the direct employer / original posting URL when the API returned
+    /// a valid `http(s)` URL outside Freehire/Openhire; returns `None` when the
+    /// listing only points back to Freehire.
+    pub fn direct_employer_url(&self) -> Option<&str> {
+        let candidate = self.apply_url.trim();
+        if is_valid_http_url(candidate) && !is_freehire_host(candidate) {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a clean display hostname (e.g. `"jobs.lever.co"`) for the direct
+    /// employer application URL, stripping a leading `"www."`.
+    pub fn employer_apply_host(&self) -> Option<String> {
+        let raw = self.direct_employer_url()?;
+        let parsed = url::Url::parse(raw).ok()?;
+        let host = parsed.host_str()?;
+        Some(host.strip_prefix("www.").unwrap_or(host).to_string())
+    }
+}
+
+/// Returns `true` when `raw` is a valid `http://` or `https://` URL with a host.
+pub fn is_valid_http_url(raw: &str) -> bool {
+    url::Url::parse(raw.trim()).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty())
+    })
+}
+
+/// Returns `true` when `raw` resolves to `freehire.me` or `openhire.me` (or a subdomain).
+pub fn is_freehire_host(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    h == "freehire.me"
+        || h.ends_with(".freehire.me")
+        || h == "openhire.me"
+        || h.ends_with(".openhire.me")
+}
+
+/// Structured block parsed from a job posting's Markdown/HTML description for
+/// clear native rendering inside the in-app posting viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobDescriptionBlock {
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+        bold_ranges: Vec<std::ops::Range<usize>>,
+    },
+    Bullet {
+        text: String,
+        bold_ranges: Vec<std::ops::Range<usize>>,
+        ordered_prefix: Option<String>,
+    },
+    Divider,
+}
+
+impl JobDescriptionBlock {
+    /// Builds a plain paragraph block (detecting any concise colon lead-in).
+    pub fn paragraph(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let bold_ranges = detect_colon_lead_in(&text).into_iter().collect();
+        Self::Paragraph { text, bold_ranges }
+    }
+}
+
+/// Unescapes common Markdown backslash punctuation (e.g. `\-`, `\*`, `\.`,
+/// `\+`, `\_`, `\[`) while preserving normal backslashes.
+pub fn unescape_markdown_punctuation(input: &str) -> String {
+    if !input.contains('\\') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && matches!(
+                next,
+                '-' | '*'
+                    | '_'
+                    | '['
+                    | ']'
+                    | '('
+                    | ')'
+                    | '#'
+                    | '+'
+                    | '.'
+                    | '!'
+                    | '&'
+                    | '>'
+                    | '<'
+                    | '|'
+                    | '~'
+                    | '`'
+                    | '\\'
+            )
+        {
+            out.push(next);
+            chars.next();
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Parses a job posting description (Markdown and/or lightweight HTML) into
+/// clean, display-ready [`JobDescriptionBlock`] items free of raw syntax noise.
+pub fn parse_job_description(raw: &str) -> Vec<JobDescriptionBlock> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    let normalized = preprocess_html_and_entities(trimmed);
+    let expanded = expand_escaped_and_inline_bullets(&normalized);
+    let mut blocks: Vec<JobDescriptionBlock> = Vec::new();
+    let mut para_lines: Vec<String> = Vec::new();
+
+    let flush_paragraph = |lines: &mut Vec<String>, out: &mut Vec<JobDescriptionBlock>| {
+        if lines.is_empty() {
+            return;
+        }
+        let joined = lines.join(" ");
+        let (text, mut bold_ranges) = clean_inline_markdown_with_bold(&joined);
+        if !text.is_empty() {
+            if bold_ranges.is_empty()
+                && let Some(lead) = detect_colon_lead_in(&text)
+            {
+                bold_ranges.push(lead);
+            }
+            out.push(JobDescriptionBlock::Paragraph { text, bold_ranges });
+        }
+        lines.clear();
+    };
+
+    for raw_line in expanded.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            continue;
+        }
+
+        // Horizontal rule
+        if is_markdown_divider(line) {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            if !matches!(blocks.last(), Some(JobDescriptionBlock::Divider)) && !blocks.is_empty() {
+                blocks.push(JobDescriptionBlock::Divider);
+            }
+            continue;
+        }
+
+        // Markdown ATX heading (`#`, `##`, `###`, ...)
+        if let Some((level, heading_text)) = parse_atx_heading(line) {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            let clean = clean_inline_markdown(heading_text)
+                .trim_end_matches(':')
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                push_heading_dedup(&mut blocks, level, clean);
+            }
+            continue;
+        }
+
+        // Unordered bullet (`- `, `* `, `+ `, `• `, `◦ `, `▪ `, `\- `, `\* `, `\+ `)
+        if let Some(bullet_body) = strip_unordered_bullet(line) {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            let (text, mut bold_ranges) = clean_inline_markdown_with_bold(bullet_body);
+            if !text.is_empty() {
+                if bold_ranges.is_empty()
+                    && let Some(lead) = detect_colon_lead_in(&text)
+                {
+                    bold_ranges.push(lead);
+                }
+                blocks.push(JobDescriptionBlock::Bullet {
+                    text,
+                    bold_ranges,
+                    ordered_prefix: None,
+                });
+            }
+            continue;
+        }
+
+        // Ordered list item (`1. `, `2) `, `1\. `, `2\) `)
+        if let Some((prefix, item_body)) = strip_ordered_bullet(line) {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            let (text, mut bold_ranges) = clean_inline_markdown_with_bold(item_body);
+            if !text.is_empty() {
+                if bold_ranges.is_empty()
+                    && let Some(lead) = detect_colon_lead_in(&text)
+                {
+                    bold_ranges.push(lead);
+                }
+                blocks.push(JobDescriptionBlock::Bullet {
+                    text,
+                    bold_ranges,
+                    ordered_prefix: Some(prefix),
+                });
+            }
+            continue;
+        }
+
+        // Standalone bold section heading (e.g. `**Responsibilities:**` or `**About the role**`)
+        if let Some(bold_heading) = extract_standalone_bold_heading(line) {
+            flush_paragraph(&mut para_lines, &mut blocks);
+            push_heading_dedup(&mut blocks, 3, bold_heading);
+            continue;
+        }
+
+        // Short plain-text section label ending in `:` (e.g. `Requirements:`, `What you'll do:`)
+        if para_lines.is_empty() && is_plain_section_label(line) {
+            let clean = clean_inline_markdown(line)
+                .trim_end_matches(':')
+                .trim()
+                .to_string();
+            if !clean.is_empty() {
+                push_heading_dedup(&mut blocks, 3, clean);
+                continue;
+            }
+        }
+
+        let body = line.trim_start_matches('>').trim();
+        if !body.is_empty() {
+            para_lines.push(body.to_string());
+        }
+    }
+
+    flush_paragraph(&mut para_lines, &mut blocks);
+    if matches!(blocks.last(), Some(JobDescriptionBlock::Divider)) {
+        blocks.pop();
+    }
+    blocks
+}
+
+fn push_heading_dedup(blocks: &mut Vec<JobDescriptionBlock>, level: u8, text: String) {
+    if let Some(JobDescriptionBlock::Heading {
+        text: prev_text, ..
+    }) = blocks.last()
+        && prev_text.eq_ignore_ascii_case(&text)
+    {
+        return;
+    }
+    blocks.push(JobDescriptionBlock::Heading { level, text });
+}
+
+/// Normalizes Turndown / HTML-to-Markdown escaped list prefixes (`\- `, `\* `,
+/// `\+ `, `1\. `) and splits inline escaped or symbol bullet runs that were
+/// collapsed onto a single paragraph line by upstream job aggregators.
+fn expand_escaped_and_inline_bullets(input: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw_line in input.lines() {
+        let mut line = raw_line.trim().to_string();
+        if line.is_empty() {
+            out_lines.push(String::new());
+            continue;
+        }
+
+        // Normalize leading escaped bullet markers (`\- `, `\* `, `\+ `)
+        for (escaped, canonical) in [("\\- ", "- "), ("\\* ", "- "), ("\\+ ", "- ")] {
+            if let Some(rest) = line.strip_prefix(escaped) {
+                line = format!("{canonical}{}", rest.trim_start());
+                break;
+            }
+        }
+
+        // Normalize leading escaped ordered markers (`1\. `, `2\) `)
+        let digits_len = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=2).contains(&digits_len) {
+            let after = &line[digits_len..];
+            if let Some(rest) = after
+                .strip_prefix("\\. ")
+                .or_else(|| after.strip_prefix("\\) "))
+            {
+                line = format!("{}. {}", &line[..digits_len], rest.trim_start());
+            }
+        }
+
+        // Split inline escaped bullets (` \- `, ` \* `, ` \+ `) into separate list lines.
+        // Backslash-escaped dash/star/plus surrounded by whitespace does not occur in
+        // normal prose and reliably marks collapsed Markdown bullets from ATS feeds.
+        let mut split_buf = line
+            .replace(" \\- ", "\n- ")
+            .replace(" \\* ", "\n- ")
+            .replace(" \\+ ", "\n- ");
+
+        // Split inline Unicode bullets (` • `, ` ▪ `, ` ◦ `, ` ● `) when the line
+        // already starts with a bullet or contains multiple inline bullets.
+        for sym in [" • ", " ▪ ", " ◦ ", " ● "] {
+            if split_buf.contains(sym) {
+                let starts_like_bullet = strip_unordered_bullet(split_buf.trim()).is_some();
+                let count = split_buf.matches(sym).count();
+                if starts_like_bullet || count >= 2 {
+                    split_buf = split_buf.replace(sym, "\n- ");
+                }
+            }
+        }
+
+        for part in split_buf.lines() {
+            out_lines.push(part.trim().to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn preprocess_html_and_entities(raw: &str) -> String {
+    let mut s = raw.replace("\r\n", "\n").replace('\r', "\n");
+
+    // Convert lightweight HTML tags into Markdown equivalents when present.
+    if s.contains('<') && s.contains('>') {
+        let replacements = [
+            ("<br>", "\n"),
+            ("<br/>", "\n"),
+            ("<br />", "\n"),
+            ("<BR>", "\n"),
+            ("<BR/>", "\n"),
+            ("<BR />", "\n"),
+            ("<strong>", "**"),
+            ("</strong>", "**"),
+            ("<STRONG>", "**"),
+            ("</STRONG>", "**"),
+            ("<b>", "**"),
+            ("</b>", "**"),
+            ("<B>", "**"),
+            ("</B>", "**"),
+            ("</p>", "\n\n"),
+            ("</P>", "\n\n"),
+            ("</div>", "\n"),
+            ("</DIV>", "\n"),
+            ("<h1>", "\n# "),
+            ("<H1>", "\n# "),
+            ("</h1>", "\n\n"),
+            ("</H1>", "\n\n"),
+            ("<h2>", "\n## "),
+            ("<H2>", "\n## "),
+            ("</h2>", "\n\n"),
+            ("</H2>", "\n\n"),
+            ("<h3>", "\n### "),
+            ("<H3>", "\n### "),
+            ("</h3>", "\n\n"),
+            ("</H3>", "\n\n"),
+            ("<h4>", "\n### "),
+            ("<H4>", "\n### "),
+            ("</h4>", "\n\n"),
+            ("</H4>", "\n\n"),
+            ("<li>", "\n- "),
+            ("<LI>", "\n- "),
+            ("</li>", "\n"),
+            ("</LI>", "\n"),
+            ("<ul>", "\n"),
+            ("</ul>", "\n\n"),
+            ("<ol>", "\n"),
+            ("</ol>", "\n\n"),
+            ("<hr>", "\n---\n"),
+            ("<hr/>", "\n---\n"),
+            ("<hr />", "\n---\n"),
+        ];
+        for (from, to) in replacements {
+            if s.contains(from) {
+                s = s.replace(from, to);
+            }
+        }
+        s = strip_remaining_html_tags(&s);
+    }
+
+    decode_html_entities(&s)
+}
+
+fn strip_remaining_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '<' {
+            // Only treat as an HTML tag if the next char is `/` or an ASCII letter
+            // (so `< 5` or `C++` comparisons are never stripped).
+            let next_is_tag = chars
+                .get(i + 1)
+                .is_some_and(|c| *c == '/' || c.is_ascii_alphabetic());
+            if next_is_tag
+                && let Some(close_rel) = chars[i + 1..].iter().position(|c| *c == '>')
+                && close_rel <= 120
+            {
+                let tag_inner: String = chars[i + 1..i + 1 + close_rel].iter().collect();
+                let lower = tag_inner.trim().to_ascii_lowercase();
+                if lower.starts_with("li ") {
+                    out.push_str("\n- ");
+                } else if lower.starts_with("h1 ")
+                    || lower.starts_with("h2 ")
+                    || lower.starts_with("h3 ")
+                {
+                    out.push_str("\n## ");
+                } else if lower.starts_with("p ") || lower.starts_with("div ") {
+                    out.push('\n');
+                }
+                i += close_rel + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    input
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&rsquo;", "’")
+        .replace("&lsquo;", "‘")
+        .replace("&ldquo;", "“")
+        .replace("&rdquo;", "”")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&ndash;", "–")
+        .replace("&#8211;", "–")
+        .replace("&mdash;", "—")
+        .replace("&#8212;", "—")
+        .replace("&bull;", "•")
+        .replace("&#8226;", "•")
+        .replace("&hellip;", "…")
+}
+
+fn is_markdown_divider(line: &str) -> bool {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.len() >= 3
+        && (compact.chars().all(|c| c == '-')
+            || compact.chars().all(|c| c == '*')
+            || compact.chars().all(|c| c == '_'))
+}
+
+fn parse_atx_heading(line: &str) -> Option<(u8, &str)> {
+    let hashes = line.bytes().take_while(|b| *b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = line[hashes..].trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let rest = rest.trim_end_matches('#').trim();
+    Some((hashes as u8, rest))
+}
+
+fn strip_unordered_bullet(line: &str) -> Option<&str> {
+    for prefix in [
+        "- ", "* ", "+ ", "• ", "◦ ", "▪ ", "● ", "– ", "— ", "\\- ", "\\* ", "\\+ ",
+    ] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+    }
+    if let Some(rest) = line.strip_prefix('•')
+        && !rest.trim().is_empty()
+    {
+        return Some(rest.trim());
+    }
+    None
+}
+
+fn strip_ordered_bullet(line: &str) -> Option<(String, &str)> {
+    let digits_len = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len == 0 || digits_len > 2 {
+        return None;
+    }
+    let after_digits = &line[digits_len..];
+    let rest = after_digits
+        .strip_prefix(". ")
+        .or_else(|| after_digits.strip_prefix(") "))
+        .or_else(|| after_digits.strip_prefix("\\. "))
+        .or_else(|| after_digits.strip_prefix("\\) "))?;
+    let body = rest.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some((format!("{}.", &line[..digits_len]), body))
+}
+
+fn extract_standalone_bold_heading(line: &str) -> Option<String> {
+    let inner = line
+        .strip_prefix("**")
+        .and_then(|s| s.strip_suffix("**"))
+        .or_else(|| line.strip_prefix("__").and_then(|s| s.strip_suffix("__")))?;
+    let trimmed = inner.trim().trim_end_matches(':').trim();
+    if trimmed.is_empty()
+        || trimmed.contains("**")
+        || trimmed.chars().count() > 75
+        || trimmed.ends_with('.')
+    {
+        return None;
+    }
+    Some(clean_inline_markdown(trimmed))
+}
+
+fn is_plain_section_label(line: &str) -> bool {
+    if !line.ends_with(':') {
+        return false;
+    }
+    let without_colon = line.trim_end_matches(':').trim();
+    let char_len = without_colon.chars().count();
+    let word_count = without_colon.split_whitespace().count();
+    (3..=56).contains(&char_len)
+        && word_count <= 7
+        && !without_colon.contains("http://")
+        && !without_colon.contains("https://")
+        && !without_colon.contains('.')
+}
+
+/// Detects a concise colon-terminated lead-in phrase at the start of a bullet
+/// or paragraph (e.g. `"Full-stack fundamentals: comfortable with..."`) so the
+/// UI can emphasize the label cleanly without raw Markdown markers.
+fn detect_colon_lead_in(text: &str) -> Option<std::ops::Range<usize>> {
+    let colon_idx = text.find(':')?;
+    let prefix = &text[..colon_idx];
+    let after = &text[colon_idx + 1..];
+    // Require whitespace after `:` followed by meaningful body text (excludes URLs like `https://`).
+    let rest = after.strip_prefix(' ')?;
+    if rest.trim().chars().count() < 10 {
+        return None;
+    }
+    let prefix_trimmed = prefix.trim();
+    let char_len = prefix_trimmed.chars().count();
+    let word_count = prefix_trimmed.split_whitespace().count();
+    let starts_alpha = prefix_trimmed
+        .chars()
+        .next()
+        .is_some_and(char::is_alphabetic);
+    if !starts_alpha
+        || !(3..=50).contains(&char_len)
+        || word_count > 7
+        || prefix_trimmed.contains('.')
+        || prefix_trimmed.contains('?')
+        || prefix_trimmed.contains('!')
+        || prefix_trimmed.contains(';')
+        || prefix_trimmed.contains("http")
+    {
+        return None;
+    }
+    Some(0..(colon_idx + 1))
+}
+
+fn clean_inline_markdown(raw: &str) -> String {
+    clean_inline_markdown_with_bold(raw).0
+}
+
+/// Cleans inline Markdown links, emphasis, code ticks, and backslash escapes
+/// while returning valid UTF-8 byte ranges for `**bold**` / `__bold__` spans.
+fn clean_inline_markdown_with_bold(raw: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    // 1. Convert `[Label](https://...)` links to `Label` and collapse stray whitespace first.
+    let unlinked = strip_markdown_links(raw).replace('`', "");
+    // 2. Strip matched single-asterisk emphasis (`*word*`) while leaving `**bold**` untouched.
+    let no_single_italic = strip_single_asterisk_emphasis(&unlinked);
+    // 3. Extract `**...**` and `__...__` spans into clean output + byte ranges,
+    //    simultaneously collapsing consecutive whitespace and unescaping Markdown punctuation.
+    let mut out = String::with_capacity(no_single_italic.len());
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let chars: Vec<char> = no_single_italic.chars().collect();
+    let mut i = 0usize;
+    let mut in_bold = false;
+    let mut bold_delim = '*';
+    let mut bold_start = 0usize;
+    let mut last_was_space = true;
+
+    let push_clean_char = |buf: &mut String, last_sp: &mut bool, ch: char| {
+        if ch.is_whitespace() {
+            if !*last_sp {
+                buf.push(' ');
+                *last_sp = true;
+            }
+        } else {
+            buf.push(ch);
+            *last_sp = false;
+        }
+    };
+
+    while i < chars.len() {
+        // Backslash-escaped Markdown punctuation (`\-`, `\*`, `\.`, `\+`, ...)
+        if chars[i] == '\\'
+            && let Some(&next) = chars.get(i + 1)
+            && matches!(
+                next,
+                '-' | '*'
+                    | '_'
+                    | '['
+                    | ']'
+                    | '('
+                    | ')'
+                    | '#'
+                    | '+'
+                    | '.'
+                    | '!'
+                    | '&'
+                    | '>'
+                    | '<'
+                    | '|'
+                    | '~'
+                    | '`'
+                    | '\\'
+            )
+        {
+            push_clean_char(&mut out, &mut last_was_space, next);
+            i += 2;
+            continue;
+        }
+
+        // Bold delimiter `**` or `__`
+        if (chars[i] == '*' || chars[i] == '_') && chars.get(i + 1) == Some(&chars[i]) {
+            let delim = chars[i];
+            if !in_bold {
+                // Only open bold if a matching closing pair exists later on the line.
+                let has_closing = (i + 2..chars.len().saturating_sub(1))
+                    .any(|j| chars[j] == delim && chars[j + 1] == delim);
+                if has_closing {
+                    in_bold = true;
+                    bold_delim = delim;
+                    bold_start = out.len();
+                    i += 2;
+                    continue;
+                }
+            } else if delim == bold_delim {
+                let bold_end = out.trim_end().len();
+                let mut start = bold_start;
+                while start < bold_end && out.as_bytes()[start] == b' ' {
+                    start += 1;
+                }
+                if start < bold_end
+                    && out.is_char_boundary(start)
+                    && out.is_char_boundary(bold_end)
+                {
+                    ranges.push(start..bold_end);
+                }
+                in_bold = false;
+                i += 2;
+                continue;
+            }
+            // Stray unpaired `**` / `__`: drop silently.
+            i += 2;
+            continue;
+        }
+
+        push_clean_char(&mut out, &mut last_was_space, chars[i]);
+        i += 1;
+    }
+
+    let trimmed_len = out.trim_end().len();
+    out.truncate(trimmed_len);
+    ranges.retain(|r| r.start < r.end && r.end <= out.len());
+    (out, ranges)
+}
+
+fn strip_single_asterisk_emphasis(input: &str) -> String {
+    if !input.contains('*') {
+        return input.to_string();
+    }
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // Leave `**` intact for the bold extractor.
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
+            out.push('*');
+            out.push('*');
+            i += 2;
+            continue;
+        }
+        // Leave escaped `\*` intact for the unescaper.
+        if chars[i] == '\\' && chars.get(i + 1) == Some(&'*') {
+            out.push('\\');
+            out.push('*');
+            i += 2;
+            continue;
+        }
+        if chars[i] == '*'
+            && chars.get(i + 1).is_some_and(|c| !c.is_whitespace() && *c != '*')
+            && let Some(end_rel) = (1..chars.len() - i).find(|&off| {
+                chars[i + off] == '*'
+                    && chars.get(i + off + 1) != Some(&'*')
+                    && chars[i + off - 1] != '\\'
+                    && !chars[i + off - 1].is_whitespace()
+            })
+        {
+            for &ch in &chars[i + 1..i + end_rel] {
+                out.push(ch);
+            }
+            i += end_rel + 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn strip_markdown_links(input: &str) -> String {
+    if !input.contains('[') || !input.contains("](") {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(mid) = after_open.find("](") {
+            let label = &after_open[..mid];
+            let after_mid = &after_open[mid + 2..];
+            if let Some(close) = after_mid.find(')') {
+                let target = after_mid[..close].trim();
+                if label.trim().is_empty() {
+                    out.push_str(target);
+                } else {
+                    out.push_str(label.trim());
+                }
+                rest = &after_mid[close + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Outcome of a paginated live job search.

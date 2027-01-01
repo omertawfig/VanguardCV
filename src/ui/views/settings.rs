@@ -57,29 +57,53 @@ pub fn render_settings_view(workspace: &WorkspaceView, cx: &mut Context<Workspac
                 .pb(px(84.0))
                 .gap(px(20.0))
                 // Page header
-                .child(
+                .child({
+                    let stack_hdr = card_w < 540.0;
                     div()
                         .w(px(card_w))
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
+                        .when(stack_hdr, |d| d.flex_col().items_start())
+                        .when(!stack_hdr, |d| {
+                            d.flex_row().items_start().justify_between()
+                        })
+                        .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(24.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(theme.text)
-                                .child("Settings"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .line_height(px(20.0))
-                                .text_color(theme.secondary)
+                                .when(!stack_hdr, |d| d.flex_1().min_w_0())
+                                .when(stack_hdr, |d| d.w(px(card_w)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
                                 .child(
-                                    "Appearance, editing mode, AI providers (ChatGPT & Google Gemini), automatic updates, and local backups.",
+                                    div()
+                                        .text_size(px(24.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(theme.text)
+                                        .child("Settings"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .line_height(px(20.0))
+                                        .text_color(theme.secondary)
+                                        .child(
+                                            "Appearance, editing mode, AI providers (ChatGPT & Google Gemini), automatic updates, and local backups.",
+                                        ),
                                 ),
-                        ),
-                )
+                        )
+                        .child(div().flex_shrink_0().child(render_button(
+                            "settings-run-onboarding-btn",
+                            "Run setup guide",
+                            Some(IconName::Sparkles),
+                            ButtonVariant::Secondary,
+                            false,
+                            theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_onboarding();
+                                cx.notify();
+                            }),
+                        )))
+                })
                 .child(render_appearance_card(card_w, inner_w, theme, cx))
                 .child(render_edit_mode_card(workspace, card_w, inner_w, theme, cx))
                 .child(render_ai_engine_card(workspace, card_w, inner_w, theme, cx))

@@ -878,6 +878,16 @@ struct FreehireJob {
     #[serde(default)]
     url: Option<String>,
     #[serde(default)]
+    apply_url: Option<String>,
+    #[serde(default)]
+    application_url: Option<String>,
+    #[serde(default)]
+    original_url: Option<String>,
+    #[serde(default)]
+    source_url: Option<String>,
+    #[serde(default)]
+    external_url: Option<String>,
+    #[serde(default)]
     direct_apply: Option<bool>,
     #[serde(default)]
     location: Option<String>,
@@ -943,13 +953,30 @@ fn normalize_freehire_job(raw: FreehireJob, matched_profile: Option<String>) -> 
         format!("{FREEHIRE_WEB_BASE_URL}/jobs/{}", raw.public_slug.trim())
     };
 
-    let apply_url = if raw.direct_apply == Some(true) {
+    // Prefer any direct employer / original posting URL returned by the API so
+    // users can jump straight to the employer and skip Freehire's wrapper page.
+    let direct_employer = [
+        raw.apply_url.as_deref(),
+        raw.application_url.as_deref(),
+        raw.url.as_deref(),
+        raw.original_url.as_deref(),
+        raw.source_url.as_deref(),
+        raw.external_url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|u| crate::jobs::models::is_valid_http_url(u) && !crate::jobs::models::is_freehire_host(u));
+
+    let apply_url = if let Some(employer) = direct_employer {
+        employer.to_string()
+    } else if raw.direct_apply == Some(true) {
         freehire_url.clone()
     } else {
         raw.url
             .as_deref()
             .map(str::trim)
-            .filter(|u| !u.is_empty())
+            .filter(|u| crate::jobs::models::is_valid_http_url(u))
             .map(str::to_string)
             .unwrap_or_else(|| freehire_url.clone())
     };
@@ -1129,8 +1156,9 @@ fn summarize_markdown_preview(markdown: &str, max_chars: usize) -> String {
     let cleaned: String = markdown
         .lines()
         .map(|l| {
-            l.trim()
-                .trim_start_matches(['#', '*', '-', '>', '`'])
+            let unescaped = crate::jobs::models::unescape_markdown_punctuation(l.trim());
+            unescaped
+                .trim_start_matches(['#', '*', '-', '>', '`', '•'])
                 .replace("**", "")
                 .replace("__", "")
                 .trim()
